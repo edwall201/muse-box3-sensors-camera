@@ -1,0 +1,13 @@
+This project includes integration changes derived from Muse Gadget SDK.
+Copyright (c) Meta Platforms, Inc. and affiliates.
+Muse Gadget SDK is licensed under the Apache License, Version 2.0.
+https://github.com/facebookincubator/muse-gadget-sdk
+
+The upstream source revision is recorded in upstream.json. Original source
+license notices are retained in the upstream checkout and patch context.
+
+External dependencies retain their own licenses, including esp-idf-lib/dht
+1.2.0 (BSD-3-Clause) and Espressif i2c_bus 1.5.2 (Apache-2.0).
+
+The Grove Vision AI V2 I2C transport follows Seeed Studio's SSCMA protocol.
+Reference implementation: https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA

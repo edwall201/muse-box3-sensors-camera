@@ -1,0 +1,8 @@
+# Grove Vision AI V2: XIAO D4/SDA -> GPIO39, D5/SCL -> GPIO21, GND shared.
+# Each board uses its own USB power. Leave Grove 5V-side signals disconnected.
+CONFIG_HOMEHUB_BOX3_GROVE_CAMERA=y
+CONFIG_I2C_BUS_SUPPORT_SOFTWARE=y
+# The UI + voice TLS connection can leave <16KiB DMA memory while Link's
+# registration is pending. Four static Wi-Fi TX buffers recover ~6KiB so
+# registration/results pass the unchanged Noise DMA reserve check.
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4

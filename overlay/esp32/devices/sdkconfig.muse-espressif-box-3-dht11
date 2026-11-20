@@ -1,0 +1,4 @@
+# ESP32-S3-BOX-3 external DHT11 on PMOD2 IO1 / GPIO13.
+# Load after sdkconfig.defaults, sdkconfig.muse and sdkconfig.muse-espressif-box-3.
+# Pin source: espressif/esp-bsp bsp/esp-box-3/include/bsp/esp-box-3.h.
+CONFIG_HOMEHUB_DHT_SENSOR=y

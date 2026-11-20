@@ -1,0 +1,3 @@
+# Optional normally-open button: GPIO41 / PMOD1 IO8 to GND.
+# Load after the BOX-3 and live-voice overlays. GPIO41 is not dock I2C here.
+CONFIG_HOMEHUB_BOX3_CALL_BUTTON=y

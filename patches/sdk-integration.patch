@@ -1,0 +1,305 @@
+diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
+index 7818684..64dffd2 100644
+--- a/esp32/main/CMakeLists.txt
++++ b/esp32/main/CMakeLists.txt
+@@ -49,6 +49,10 @@ set(GADGET_SRCS
+ )
+ 
+ set(GADGET_REQUIRES
++    camera
++    espressif__i2c_bus
++    esp-idf-lib__dht
++    esp_timer
+     nvs_flash
+     esp_wifi
+     esp_event
+@@ -119,6 +123,18 @@ endif()
+ if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
+     list(APPEND GADGET_SRCS "sensecap_sensors.c")
+ endif()
++if(CONFIG_HOMEHUB_DHT_SENSOR)
++    list(APPEND GADGET_SRCS "dht_sensor.c")
++endif()
++if(CONFIG_HOMEHUB_BOX3_GROVE_CAMERA)
++    list(APPEND GADGET_SRCS "grove_camera.c")
++endif()
++if(CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3)
++    list(APPEND GADGET_SRCS "box3_device.c")
++endif()
++if(CONFIG_HOMEHUB_BOX3_CALL_BUTTON)
++    list(APPEND GADGET_SRCS "call_button.c")
++endif()
+ if(CONFIG_HOMEHUB_RETERMINAL_SHT4X)
+     list(APPEND GADGET_SRCS "reterminal_sht4x.c")
+ endif()
+diff --git a/esp32/main/Kconfig.projbuild b/esp32/main/Kconfig.projbuild
+index f70c11d..16054c6 100644
+--- a/esp32/main/Kconfig.projbuild
++++ b/esp32/main/Kconfig.projbuild
+@@ -538,6 +538,43 @@ menu "ESP32 Device SDK"
+             switch is on, the button keeps its setup role (tap to confirm
+             pairing, hold to reset).
+ 
++    config HOMEHUB_BOX3_CALL_BUTTON
++        bool "GPIO41 external call button on BOX-3"
++        depends on MUSE_BOARD_ESPRESSIF_BOX_3 && MUSE_REALTIME_VOICE
++        default n
++        help
++            Connect a normally-open momentary button between GPIO41
++            (PMOD1 IO8) and GND. Uses the internal pull-up and 40 ms
++            debounce. One press activates the SDK's tap-to-call gesture;
++            the next press hangs up. Holding produces no repeated actions.
++            The first press while the screen sleeps wakes it. Return to
++            the home screen before using it. Do not share GPIO41 with
++            the optional dock I2C SDA bus.
++
++    config HOMEHUB_BOX3_GROVE_CAMERA
++        bool "Grove Vision AI V2 external camera on BOX-3"
++        depends on MUSE_BOARD_ESPRESSIF_BOX_3
++        select I2C_BUS_SUPPORT_SOFTWARE
++        default n
++        help
++            Expose camera.capture using an OV5647 on Grove Vision AI V2.
++            Connect the XIAO header D4/SDA to GPIO39 (PMOD1 IO3), D5/SCL
++            to GPIO21 (PMOD1 IO5), and GND to GND. Power both boards by
++            their own USB ports. Do not connect the Grove 5V-side I2C
++            signals to ESP32 GPIOs. Uses a separate software I2C bus to
++            leave the onboard hardware buses and GPIO41 button alone.
++
++    config HOMEHUB_DHT_SENSOR
++        bool "External DHT11 temperature and humidity on BOX-3 GPIO13"
++        depends on MUSE_BOARD_ESPRESSIF_BOX_3
++        default n
++        help
++            Poll a DHT11 every 5 seconds and expose temperature (Celsius)
++            and relative humidity through sensors.read. Wire DATA to GPIO13
++            (PMOD2 IO1), VCC to 3V3 and GND to GND, with a DATA pull-up to
++            3V3. Do not use GPIO13 for SD or another peripheral at the same
++            time. Readings expire after 30 seconds without a valid sample.
++
+     config HOMEHUB_SENSECAP_SENSORS
+         bool "SenseCAP Indicator air sensors (sensors.read)"
+         depends on HOMEHUB_LED_BACKEND_SENSECAP_ST7701
+diff --git a/esp32/main/app.c b/esp32/main/app.c
+index f3f7efb..3277f29 100644
+--- a/esp32/main/app.c
++++ b/esp32/main/app.c
+@@ -30,7 +30,7 @@
+ #include "cJSON.h"
+ 
+ #include "esp_heap_caps.h"
+-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA
++#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
+ #include "freertos/idf_additions.h"
+ #endif
+ #include "esp_timer.h"
+@@ -67,7 +67,16 @@
+ #include "ota.h"
+ #include "link_pairing.h"
+ #include "bug_report.h"
++#if CONFIG_HOMEHUB_BOX3_CALL_BUTTON
++#include "call_button.h"
++#endif
++#if CONFIG_HOMEHUB_DHT_SENSOR
++#include "dht_sensor.h"
++#endif
+ #include "diagnostic_log.h"
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++#include "box3_device.h"
++#endif
+ #if CONFIG_HOMEHUB_VOICE
+ #include "voice.h"
+ #endif
+@@ -90,6 +99,9 @@
+ #elif CONFIG_MUSE_P4_CSI_CAMERA
+ #include "boards/p4_csi_camera.h"
+ #define camera_capture_base64 p4_csi_camera_capture
++#elif CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++#include "grove_camera.h"
++#define camera_capture_base64 grove_camera_capture
+ #endif
+ #if CONFIG_MUSE_ENABLED
+ #include "muse_glue.h"
+@@ -1654,7 +1666,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
+ }
+ #endif
+ 
+-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA
++#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
+ typedef struct {
+     noise_ctrl_session_generation_t session_generation;
+     char request_id[64];
+@@ -1991,7 +2003,7 @@ static cJSON *on_ws_command(
+         return result;
+     }
+ #endif
+-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA
++#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
+     if (strcmp(command, "camera.capture") == 0) {
+         watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
+         if (!args) return command_error("out_of_memory", "failed to allocate camera request");
+@@ -2007,11 +2019,22 @@ static cJSON *on_ws_command(
+         return async;
+     }
+ #endif
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++    if (strcmp(command, "device.guide") == 0) {
++        cJSON *result = box3_device_guide_command();
++        return result ? result : command_error("out_of_memory", "could not build device guide");
++    }
++#endif
+ #if CONFIG_HOMEHUB_VOICE
+     if (strcmp(command, "voice.configure") == 0) {
+         return voice_configure_command(params);
+     }
+ #endif
++#if CONFIG_HOMEHUB_DHT_SENSOR
++    if (strcmp(command, "sensors.read") == 0) {
++        return dht_sensor_command();
++    }
++#endif
+ #if CONFIG_HOMEHUB_SENSECAP_SENSORS
+     if (strcmp(command, "sensors.read") == 0) {
+         return sensecap_sensors_command();
+@@ -2858,6 +2881,12 @@ void app_run(void) {
+ #if CONFIG_HOMEHUB_VOICE
+     voice_init();
+ #endif
++#if CONFIG_HOMEHUB_DHT_SENSOR
++    dht_sensor_init();
++#endif
++#if CONFIG_HOMEHUB_BOX3_CALL_BUTTON
++    call_button_init();
++#endif
+ #if CONFIG_HOMEHUB_SENSECAP_SENSORS
+     sensecap_sensors_init();
+ #endif
+diff --git a/esp32/main/idf_component.yml b/esp32/main/idf_component.yml
+index 69b8035..c0c5ace 100644
+--- a/esp32/main/idf_component.yml
++++ b/esp32/main/idf_component.yml
+@@ -13,6 +13,8 @@
+ # limitations under the License.
+ 
+ dependencies:
++  espressif/i2c_bus: "1.5.2"
++  esp-idf-lib/dht: "1.2.0"
+   espressif/esp_websocket_client: "~1.2"
+   espressif/cjson: "~1.7"
+   espressif/led_strip: "~3.0"
+diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
+index 47f0972..85a934d 100644
+--- a/esp32/main/noise_control.cpp
++++ b/esp32/main/noise_control.cpp
+@@ -16,6 +16,9 @@
+ 
+ #include "ble_commands.h"
+ #include "noise_control.h"
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++#include "box3_device.h"
++#endif
+ #include "stack_monitor.h"
+ #include "noise_upgrade.h"
+ #include "noise_tunnel_internal.h"
+@@ -1398,13 +1401,27 @@ static char *build_register_json(void) {
+     cJSON_AddStringToObject(params, "platform", "esp32");
+     const esp_app_desc_t *desc = esp_app_get_description();
+     cJSON_AddStringToObject(params, "version", desc ? desc->version : "unknown");
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++    cJSON_AddStringToObject(params, "device_family", "gadget");
++    cJSON_AddStringToObject(params, "model_id", BOX3_DEVICE_MODEL_ID);
++#else
+     cJSON_AddStringToObject(params, "device_family", "link");
+     cJSON_AddStringToObject(params, "model_id", "esp-link");
++#endif
+     cJSON_AddBoolToObject(params, "is_wakeup_supported", false);
+     cJSON *metadata = nullptr;
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++    add_register_metadata_string(&metadata, params, "model_name", BOX3_DEVICE_MODEL_NAME);
++#endif
+     add_register_metadata_string(&metadata, params, "network_ssid", wifi_ssid);
+ 
+     cJSON *commands = cJSON_CreateObject();
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++    add_command(commands, "device.guide",
++                "Hardware and usage guide for this ESP32-S3-BOX-3, including its "
++                "attached camera and environmental sensors when enabled. Returns Markdown.",
++                nullptr, nullptr);
++#endif
+     add_command(commands, "device.health",
+                 "Report basic Link health, including battery level (percent), "
+                 "voltage, and whether it is charging or on USB power; each is "
+@@ -1544,6 +1561,15 @@ static char *build_register_json(void) {
+                 nullptr, volume_optional);
+ #endif
+ 
++#if CONFIG_HOMEHUB_DHT_SENSOR
++    add_command(commands, "sensors.read",
++                "Read the external DHT11 on the BOX-3: current room temperature "
++                "in degrees Celsius and relative humidity in percent. Polls every "
++                "5 seconds; each reading includes its age in seconds. An absent "
++                "sensor or readings older than 30 seconds produce an error; "
++                "never estimate or invent missing readings.",
++                nullptr, nullptr);
++#endif
+ #if CONFIG_HOMEHUB_SENSECAP_SENSORS
+     add_command(commands, "sensors.read",
+                 "Read the air sensors: CO2 in ppm, the tVOC index (1-500, 100 "
+@@ -1568,10 +1594,12 @@ static char *build_register_json(void) {
+                 nullptr, nullptr);
+ #endif
+ 
+-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA
++#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
+     add_command(commands, "camera.capture",
+ #if CONFIG_MUSE_WATCHER_CAMERA
+                 "Capture one still JPEG frame from the SenseCAP Watcher camera. "
++#elif CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++                "Capture one still 640x480 JPEG photo from the external Grove Vision AI V2 camera. "
+ #else
+                 "Capture one still 1280x960 JPEG frame from the device camera. "
+ #endif
+@@ -1603,6 +1631,13 @@ static char *build_register_json(void) {
+ 
+     cJSON_AddItemToObject(params, "commands_v2", commands);
+     cJSON_AddItemToObject(root, "params", params);
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++    ESP_LOGI(TAG, "BOX-3 registration: family=gadget model=%s guide=%d camera=%d sensors=%d",
++             BOX3_DEVICE_MODEL_ID,
++             cJSON_GetObjectItem(commands, "device.guide") != nullptr,
++             cJSON_GetObjectItem(commands, "camera.capture") != nullptr,
++             cJSON_GetObjectItem(commands, "sensors.read") != nullptr);
++#endif
+ 
+     // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
+     // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
+diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
+index 1602c22..6948fde 100644
+--- a/esp32/main/sdk_token_console.c
++++ b/esp32/main/sdk_token_console.c
+@@ -29,6 +29,12 @@
+ #include "soc/soc_caps.h"
+ 
+ #include "identity.h"
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++#include "box3_device.h"
++#endif
++#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++#include "grove_camera.h"
++#endif
+ 
+ // The chip's own USB port, where it has one and the log goes to it.
+ #define USJ_CONSOLE (SOC_USB_SERIAL_JTAG_SUPPORTED && \
+@@ -44,6 +50,12 @@ static const char *TAG = "link.sdk_token";
+ #define COMMAND_LINE_MAX 96
+ 
+ bool sdk_token_console_command(const char *line) {
++#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
++    if (box3_device_console_command(line)) return true;
++#endif
++#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++    if (grove_camera_console_command(line)) return true;
++#endif
+     if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
+     const char *token = line + strlen(COMMAND);
+     if (!identity_sdk_token_valid(token)) {

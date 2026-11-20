@@ -1,0 +1,4 @@
+# Optional BOX-3 live voice calls. Load after the normal BOX-3 overlays.
+# Tap BOOT/CONFIG to start or end a call; holding still sends a voice note.
+CONFIG_MUSE_REALTIME_VOICE=y
+CONFIG_MUSE_REALTIME_VOICE_GREETING=y

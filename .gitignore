@@ -1,0 +1,12 @@
+.sdk/
+.secrets/
+__pycache__/
+*.py[cod]
+*.log
+*.bin
+*.elf
+*.map
+.DS_Store
+.venv/
+.idea/
+.vscode/

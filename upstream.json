@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/facebookincubator/muse-gadget-sdk.git",
+  "commit": "463bd2a05380fea4211b0099ad0f70933c108b20",
+  "esp_idf": "v6.0.3"
+}

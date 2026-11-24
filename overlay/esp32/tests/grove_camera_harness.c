@@ -3,12 +3,14 @@
 #include "grove_camera.c"
 
 enum mode { HEALTHY, NACK, NO_REPLY, SENSOR_ERROR, SAMPLE_ERROR, BAD_IMAGE,
-            BAD_BASE64, BAD_EVENT, OVERSIZED_AVAILABLE, ALLOC_FAIL, PADDED_JPEG };
+            BAD_BASE64, BAD_EVENT, OVERSIZED_AVAILABLE, ALLOC_FAIL, PADDED_JPEG,
+            BAD_IMAGE_ONCE };
 static enum mode mode;
 static char queue[8192];
 static size_t pending, cursor, requested;
 static int last_operation, create_fail, device_fail, task_fail, task_deleted;
 static int command_count, sample_count;
+static int capture_samples, decode_delay_ms;
 static int64_t now_ms;
 static void (*created_task)(void *);
 
@@ -61,6 +63,7 @@ int i2c_bus_write_bytes(i2c_bus_device_handle_t dev, uint8_t mem, size_t n, cons
                                         : "\r{\"type\":0,\"name\":\"SENSOR\",\"code\":0}\n");
         } else if (!strcmp(at, "AT+SAMPLE=1\r\n")) {
             sample_count++;
+            capture_samples++;
             if (mode == SAMPLE_ERROR) enqueue("\r{\"type\":0,\"name\":\"SAMPLE\",\"code\":4}\n");
             else {
                 enqueue("\r{\"type\":0,\"name\":\"SAMPLE\",\"code\":0}\n");
@@ -98,7 +101,9 @@ int mbedtls_base64_decode(unsigned char *dst, size_t cap, size_t *got,
                           const unsigned char *src, size_t n) {
     assert(n == 8 && !memcmp(src, mode == PADDED_JPEG ? "/9j/2QAA" : "/9j/2Q==", 8) && cap >= 6);
     if (mode == BAD_BASE64) return -1;
-    dst[0] = 255; dst[1] = 216; dst[2] = 255; dst[3] = mode == BAD_IMAGE ? 0 : 217;
+    now_ms += decode_delay_ms;
+    bool invalid = mode == BAD_IMAGE || (mode == BAD_IMAGE_ONCE && capture_samples == 1);
+    dst[0] = 255; dst[1] = 216; dst[2] = 255; dst[3] = invalid ? 0 : 217;
     *got = 4;
     if (mode == PADDED_JPEG) { dst[4] = dst[5] = 0; *got = 6; }
     return 0;
@@ -109,7 +114,7 @@ int mbedtls_base64_encode(unsigned char *dst, size_t cap, size_t *got,
     assert(cap >= 9); memcpy(dst, "/9j/2Q==", 9); *got = 8; return 0;
 }
 static bool capture(enum mode selected) {
-    mode = selected; pending = cursor = 0; now_ms = 0;
+    mode = selected; pending = cursor = 0; now_ms = 0; capture_samples = 0;
     char *photo = (void *)1; const char *error = (void *)1;
     bool ok = grove_camera_capture(&photo, &error);
     assert(!atomic_load(&s_busy) && !s_rx.buf);
@@ -128,6 +133,12 @@ int main(void) {
     assert(!capture(BAD_EVENT)); assert(!capture(OVERSIZED_AVAILABLE));
     assert(!capture(ALLOC_FAIL)); assert(capture(HEALTHY)); /* unplug/failure recovery */
     assert(capture(PADDED_JPEG)); /* factory firmware padding is removed */
+    assert(capture(BAD_IMAGE_ONCE) && capture_samples == 2);
+    assert(!capture(BAD_IMAGE) && capture_samples == 2); /* only one retry */
+    decode_delay_ms = CAPTURE_MS - 1000;
+    assert(!capture(BAD_IMAGE_ONCE) && capture_samples == 1); /* no new deadline */
+    decode_delay_ms = 0;
+    assert(capture(HEALTHY) && capture_samples == 1);
     atomic_store(&s_busy, true);
     char *photo; const char *error;
     assert(!grove_camera_capture(&photo, &error) && !strcmp(error, "camera busy"));

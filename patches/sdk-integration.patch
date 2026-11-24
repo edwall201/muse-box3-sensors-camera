@@ -415,7 +415,7 @@ index 7f0c67d..4b44c7c 100644
  #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
      sticky_power_hold();
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..0ad0afb 100644
+index 47f0972..000bbd6 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -16,6 +16,9 @@
@@ -472,7 +472,7 @@ index 47f0972..0ad0afb 100644
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      add_command(commands, "sensors.read",
                  "Read the air sensors: CO2 in ppm, the tVOC index (1-500, 100 "
-@@ -1568,10 +1594,12 @@ static char *build_register_json(void) {
+@@ -1568,10 +1594,15 @@ static char *build_register_json(void) {
                  nullptr, nullptr);
  #endif
  
@@ -483,10 +483,13 @@ index 47f0972..0ad0afb 100644
                  "Capture one still JPEG frame from the SenseCAP Watcher camera. "
 +#elif CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
 +                "Capture one still 640x480 JPEG photo from the external Grove Vision AI V2 camera. "
++                "For every request about the current scene, invoke this command again, "
++                "including after a new voice call starts. Wait for the new image result. "
++                "If capture fails, report the failure; never describe a previous photo as current. "
  #else
                  "Capture one still 1280x960 JPEG frame from the device camera. "
  #endif
-@@ -1603,6 +1631,13 @@ static char *build_register_json(void) {
+@@ -1603,6 +1634,13 @@ static char *build_register_json(void) {
  
      cJSON_AddItemToObject(params, "commands_v2", commands);
      cJSON_AddItemToObject(root, "params", params);
@@ -500,7 +503,7 @@ index 47f0972..0ad0afb 100644
  
      // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
      // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
-@@ -2044,6 +2079,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
+@@ -2044,6 +2082,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
      lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
  }
  
@@ -562,7 +565,7 @@ index 47f0972..0ad0afb 100644
  static session_result_t run_session(stack_monitor_t *stack) {
      session_result_t result = SESSION_FAILED;
      uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
-@@ -2053,24 +2143,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
+@@ -2053,24 +2146,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
      pending_json_body control_tx;
      identity_fetch identity = {};
  

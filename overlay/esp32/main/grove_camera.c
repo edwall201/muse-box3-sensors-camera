@@ -143,6 +143,7 @@ static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **
 
 static esp_err_t request(const char *at, const char *name, int64_t deadline)
 {
+    if (esp_timer_get_time() >= deadline) return ESP_ERR_TIMEOUT;
     esp_err_t err = command(at);
     if (err != ESP_OK) return err;
     cJSON *reply = NULL;
@@ -154,32 +155,49 @@ static esp_err_t request(const char *at, const char *name, int64_t deadline)
 }
 
 /* Validate the payload before exposing it to Muse or the USB test command. */
-static bool extract_image(const cJSON *event, char **out)
+static esp_err_t extract_image(const cJSON *event, char **out)
 {
     const cJSON *data = cJSON_GetObjectItemCaseSensitive(event, "data");
     const char *image = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(data, "image"));
-    if (!image) return false;
+    if (!image) return ESP_ERR_INVALID_RESPONSE;
     size_t len = strlen(image);
-    if (len < 8 || len > RX_MAX - 1024 || len % 4) return false;
+    if (len < 8 || len > RX_MAX - 1024 || len % 4) return ESP_ERR_INVALID_RESPONSE;
     size_t capacity = len / 4 * 3, decoded = 0;
     unsigned char *jpeg = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!jpeg) return false;
+    if (!jpeg) return ESP_ERR_NO_MEM;
     int rc = mbedtls_base64_decode(jpeg, capacity, &decoded, (const unsigned char *)image, len);
     /* The Grove pads its JPEG buffer with NUL bytes (observed on the
      * factory 2025.01.02 firmware). Remove that padding, then require EOI. */
     while (decoded > 4 && jpeg[decoded - 1] == 0) decoded--;
     bool valid = rc == 0 && decoded >= 4 && jpeg[0] == 0xff && jpeg[1] == 0xd8
                  && jpeg[decoded - 2] == 0xff && jpeg[decoded - 1] == 0xd9;
-    if (!valid) { free(jpeg); return false; }
+    if (!valid) { free(jpeg); return ESP_ERR_INVALID_RESPONSE; }
     size_t encoded_capacity = (decoded + 2) / 3 * 4 + 1, encoded = 0;
     char *copy = heap_caps_malloc(encoded_capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!copy) { free(jpeg); return false; }
+    if (!copy) { free(jpeg); return ESP_ERR_NO_MEM; }
     rc = mbedtls_base64_encode((unsigned char *)copy, encoded_capacity, &encoded, jpeg, decoded);
     free(jpeg);
-    if (rc) { free(copy); return false; }
+    if (rc) { free(copy); return ESP_ERR_INVALID_RESPONSE; }
     copy[encoded] = 0;
     *out = copy;
-    return true;
+    return ESP_OK;
+}
+
+static esp_err_t capture_once(int64_t deadline, char **jpeg_base64)
+{
+    sscma_rx_free(&s_rx);
+    /* A previous timed-out capture might still be sampling. BREAK also
+     * stops an old continuous preview before we take a fresh photograph. */
+    esp_err_t err = request("AT+BREAK\r\n", "BREAK", deadline);
+    sscma_rx_free(&s_rx);
+    if (err == ESP_OK) err = request("AT+SENSOR=1,1,2\r\n", "SENSOR", deadline);
+    if (err == ESP_OK) err = request("AT+SAMPLE=1\r\n", "SAMPLE", deadline);
+    cJSON *frame = NULL;
+    if (err == ESP_OK) err = wait_for("SAMPLE", SSCMA_TYPE_EVENT, deadline, &frame);
+    if (err == ESP_OK) err = extract_image(frame, jpeg_base64);
+    cJSON_Delete(frame);
+    sscma_rx_free(&s_rx);
+    return err;
 }
 
 bool grove_camera_capture(char **jpeg_base64, const char **error)
@@ -193,27 +211,24 @@ bool grove_camera_capture(char **jpeg_base64, const char **error)
     }
     int64_t started = esp_timer_get_time();
     int64_t deadline = started + CAPTURE_MS * 1000LL;
-    sscma_rx_free(&s_rx);
     esp_err_t err = prepare();
-    /* A previous timed-out capture might still be sampling. BREAK also
-     * stops an old continuous preview before we take a fresh photograph. */
-    if (err == ESP_OK) err = request("AT+BREAK\r\n", "BREAK", deadline);
-    sscma_rx_free(&s_rx);
-    if (err == ESP_OK) err = request("AT+SENSOR=1,1,2\r\n", "SENSOR", deadline);
-    if (err == ESP_OK) err = request("AT+SAMPLE=1\r\n", "SAMPLE", deadline);
-    cJSON *frame = NULL;
-    if (err == ESP_OK) err = wait_for("SAMPLE", SSCMA_TYPE_EVENT, deadline, &frame);
-    bool ok = err == ESP_OK && extract_image(frame, jpeg_base64);
-    cJSON_Delete(frame);
-    sscma_rx_free(&s_rx);
+    if (err == ESP_OK) {
+        err = capture_once(deadline, jpeg_base64);
+        if (err == ESP_ERR_INVALID_RESPONSE && deadline - esp_timer_get_time() >= 4000000) {
+            /* Discard the bad frame and request a new one within the same deadline. */
+            ESP_LOGW(TAG, "invalid image response; retrying a new capture");
+            err = capture_once(deadline, jpeg_base64);
+        }
+    }
+    bool ok = err == ESP_OK;
     if (ok) {
         ESP_LOGI(TAG, "captured a 640x480 JPEG (%u base64 bytes) in %lld ms",
                  (unsigned)strlen(*jpeg_base64), (esp_timer_get_time() - started) / 1000);
     } else {
         *error = err == ESP_ERR_TIMEOUT ? "Grove camera timed out; check its USB power and I2C wiring"
                  : err == ESP_ERR_NO_MEM ? "camera memory allocation failed"
-                 : err != ESP_OK ? "Grove camera unavailable; check its USB power, SDA and SCL"
-                                 : "Grove camera returned an invalid JPEG";
+                 : err == ESP_ERR_INVALID_RESPONSE ? "Grove camera returned an invalid JPEG; no current image is available"
+                                 : "Grove camera unavailable; check its USB power, SDA and SCL";
         ESP_LOGW(TAG, "capture failed: %s (%s)", *error, esp_err_to_name(err));
     }
     atomic_store(&s_busy, false);

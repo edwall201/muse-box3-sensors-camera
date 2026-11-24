@@ -19,6 +19,10 @@ static const char s_guide[] =
     "An external Grove Vision AI V2 with an OV5647 camera is attached. "
     "camera.capture takes a new 640x480 JPEG photo on demand and returns "
     "format jpeg-base64 with data_base64 containing the image. "
+    "For each request to look at the current scene, call camera.capture again "
+    "and wait for its successful result before describing the scene. "
+    "A new voice call does not make an earlier photo current. "
+    "If capture fails, report the failure; never substitute a previous photo. "
     "The camera uses its own USB power and I2C on GPIO39 (SDA) and GPIO21 (SCL). "
     "There is no continuous camera stream. A missing camera returns an error.\n\n"
 #endif

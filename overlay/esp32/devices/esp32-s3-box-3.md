@@ -152,6 +152,14 @@ deadline, reject overlapping requests and invalid images, and return
 contract. A failed or unplugged camera returns an error; it does not return
 a cached photo. No continuous stream is started.
 
+An invalid image response is retried once with a new sample if at least four
+seconds remain in the same 22-second deadline. Persistent invalid images,
+memory errors and unavailable hardware return an error without a photo.
+The registration and device guide request a new capture for every current-scene
+question and require waiting for its result, including across voice calls.
+Starting a call does not itself take a photo or clear Muse's remote history;
+these instructions do not enforce the server's image-selection behavior.
+
 The camera overlay reduces static Wi-Fi TX buffers from eight to four.
 Each buffer costs about 1.6KB of internal RAM; with the UI and voice TLS
 session, eight could leave only 13KB DMA RAM while registration was pending,

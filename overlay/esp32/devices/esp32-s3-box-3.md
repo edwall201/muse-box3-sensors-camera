@@ -143,8 +143,10 @@ for the DHT11 and GPIO41 stays assigned to the external call button.
 
 Espressif's BSP allocates both hardware I2C controllers at startup, including
 the dock's unused GPIO41/40 controller. The camera instead uses Espressif's
-`i2c_bus` 1.5.2 software I2C implementation on GPIO39/21 at 100 kHz. The
-Grove slave address is 0x62. Captures run in a separate task, have a 22-second
+`i2c_bus` 1.5.2 software I2C implementation on GPIO39/21 configured for 200 kHz.
+The physical clock rate also depends on software and GPIO overhead. On the
+tested setup, 400 kHz timed out; 200 kHz completed five consecutive captures.
+The Grove slave address is 0x62. Captures run in a separate task, have a 22-second
 deadline, reject overlapping requests and invalid images, and return
 `{format:"jpeg-base64",data_base64:"..."}` using the existing Muse command
 contract. A failed or unplugged camera returns an error; it does not return

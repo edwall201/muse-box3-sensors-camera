@@ -30,11 +30,11 @@ int xTaskCreateWithCaps(void (*fn)(void *), const char *name, unsigned stack,
 i2c_bus_handle_t i2c_bus_create(i2c_port_t port, const i2c_config_t *cfg) {
     assert(port == I2C_NUM_SW_0 && cfg->mode == I2C_MODE_MASTER);
     assert(cfg->sda_io_num == 39 && cfg->scl_io_num == 21);
-    assert(cfg->sda_pullup_en && cfg->scl_pullup_en && cfg->master.clk_speed == 100000);
+    assert(cfg->sda_pullup_en && cfg->scl_pullup_en && cfg->master.clk_speed == 200000);
     return create_fail ? NULL : (void *)1;
 }
 i2c_bus_device_handle_t i2c_bus_device_create(i2c_bus_handle_t bus, unsigned address, unsigned hz) {
-    assert(bus == (void *)1 && address == 0x62 && hz == 100000);
+    assert(bus == (void *)1 && address == 0x62 && hz == 200000);
     return device_fail ? NULL : (void *)2;
 }
 static void enqueue(const char *text) {

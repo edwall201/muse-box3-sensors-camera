@@ -28,7 +28,7 @@
 #define GROVE_SDA 39
 #define GROVE_SCL 21
 #define GROVE_ADDRESS 0x62
-#define GROVE_HZ 100000
+#define GROVE_HZ 200000
 #define RX_MAX (192 * 1024)
 #define CAPTURE_MS 22000
 
@@ -61,8 +61,8 @@ static esp_err_t prepare(void)
     if (!s_dev) {
         s_dev = i2c_bus_device_create(s_bus, GROVE_ADDRESS, GROVE_HZ);
         if (!s_dev) return ESP_ERR_NO_MEM;
-        ESP_LOGI(TAG, "Grove I2C ready: SDA GPIO%d, SCL GPIO%d, address 0x%02x",
-                 GROVE_SDA, GROVE_SCL, GROVE_ADDRESS);
+        ESP_LOGI(TAG, "Grove I2C ready: SDA GPIO%d, SCL GPIO%d, address 0x%02x, configured %u Hz",
+                 GROVE_SDA, GROVE_SCL, GROVE_ADDRESS, (unsigned)GROVE_HZ);
     }
     return ESP_OK;
 }

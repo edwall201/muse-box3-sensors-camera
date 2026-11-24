@@ -19,7 +19,9 @@ def run(*args, cwd=None, capture=False):
 def prepare():
     overlay = ROOT / "overlay"
     patch = ROOT / "patches/sdk-integration.patch"
-    files = sorted(p for p in overlay.rglob("*") if p.is_file())
+    files = sorted(p for p in overlay.rglob("*")
+                   if p.is_file() and "__pycache__" not in p.parts
+                   and p.suffix not in {".pyc", ".pyo"})
     digest = hashlib.sha256((ROOT / "upstream.json").read_bytes() + patch.read_bytes())
     for path in files:
         digest.update(path.relative_to(overlay).as_posix().encode())

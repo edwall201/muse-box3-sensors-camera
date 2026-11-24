@@ -1,3 +1,144 @@
+diff --git a/esp32/cmake/validate_config.cmake b/esp32/cmake/validate_config.cmake
+index 0328e9f..642d4b7 100644
+--- a/esp32/cmake/validate_config.cmake
++++ b/esp32/cmake/validate_config.cmake
+@@ -130,6 +130,14 @@ if(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY AND
+         "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY needs ESP-IDF v6.0.3 or later (this is v${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}): earlier releases leak heap on every TLS handshake with it on.")
+ endif()
+ 
++# One internal DMA reserve: the firmware's (main/main.c) or, on the classic
++# ESP32, ESP-IDF's (sdkconfig.defaults.esp32), never both. From v6.0.3
++# ESP-IDF's also serves malloc() and reads as empty in the minimum free size.
++if(CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL AND CONFIG_HOMEHUB_DMA_RESERVE_KB)
++    message(FATAL_ERROR
++        "Two internal DMA reserves are on: set CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0 to keep the firmware's (CONFIG_HOMEHUB_DMA_RESERVE_KB), or CONFIG_HOMEHUB_DMA_RESERVE_KB=0 to keep ESP-IDF's. ${GADGET_CONFIG_REGEN_HINT}")
++endif()
++
+ # Stale bundle choice: a build directory configured before sdkconfig.defaults
+ # picked the common bundle still trusts the full one.
+ if(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL)
+diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
+index 256b5b2..52d5516 100644
+--- a/esp32/components/muse/muse_chat_session.cpp
++++ b/esp32/components/muse/muse_chat_session.cpp
+@@ -498,6 +498,12 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
+         ESP_LOGE(TAG, "WS frame too large: %llu", (unsigned long long)plen);
+         return -1;
+     }
++    /* RFC 6455 §5.5: control frames carry at most 125 bytes, and a pong's
++     * 7-bit length couldn't echo more. Fail the connection, as Link does. */
++    if (opcode >= 0x8 && plen > 125) {
++        ESP_LOGE(TAG, "WS control frame too large: %llu", (unsigned long long)plen);
++        return -1;
++    }
+     if (!read_all(tls, buf, plen)) {
+         return -1;
+     }
+@@ -849,6 +855,51 @@ static bool open_subscription(void)
+     return s_conn.sub_id != 0;
+ }
+ 
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++/* TLS session resumption for the voice session's WebSocket, as Link's own
++ * (main/noise_control.cpp, CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS): a
++ * reconnect offers the last session, and an edge that kept it resumes (no
++ * certificate chain, no ECDHE); one it doesn't resume falls back to a full
++ * handshake, verified against the same CA bundle. Kept per host.
++ * Session-task-owned. */
++static esp_tls_client_session_t *s_tls_session;
++static char *s_tls_session_host;
++
++static void tls_resume_forget(void)
++{
++    if (s_tls_session) {
++        esp_tls_free_client_session(s_tls_session);
++    }
++    free(s_tls_session_host);
++    s_tls_session = nullptr;
++    s_tls_session_host = nullptr;
++}
++
++static void tls_resume_offer(esp_tls_cfg_t &cfg)
++{
++    if (s_tls_session && (!s_tls_session_host || strcmp(s_tls_session_host, s_host) != 0)) {
++        tls_resume_forget();
++    }
++    cfg.client_session = s_tls_session;
++}
++
++static void tls_resume_keep(esp_tls_t *tls)
++{
++    esp_tls_client_session_t *fresh = esp_tls_get_client_session(tls);
++    char *copy = fresh ? strdup(s_host) : nullptr;
++    if (!copy) {
++        if (fresh) {
++            esp_tls_free_client_session(fresh);
++        }
++        tls_resume_forget();
++        return;
++    }
++    tls_resume_forget();
++    s_tls_session = fresh;
++    s_tls_session_host = copy;
++}
++#endif
++
+ static bool connect_once(char *err, size_t err_cap, int *http_status)
+ {
+     *http_status = 0;
+@@ -859,13 +910,24 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
+         return false;
+     }
+     esp_tls_cfg_t cfg = {};
+-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
++    cfg.crt_bundle_attach = esp_crt_bundle_attach;   // a fallback full handshake verifies as always
+     cfg.timeout_ms = 15000;
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++    tls_resume_offer(cfg);
++#endif
+     int64_t t0 = now_us();
+     if (esp_tls_conn_new_sync(s_host, strlen(s_host), NOISE_PORT, &cfg, c.tls) != 1) {
+         snprintf(err, err_cap, "Can't reach %s", s_host);
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++        tls_resume_forget();   // never retry with a session that may be what failed
++#endif
+         return false;
+     }
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++    ESP_LOGI(TAG, "TLS in %lld ms%s", (long long)((now_us() - t0) / 1000),
++             cfg.client_session ? ", last session offered" : "");
++    tls_resume_keep(c.tls);
++#endif
+     int status = ws_upgrade(c.tls, s_vm.vm_id, s_vm.vm_token);
+     *http_status = status;
+     if (status != 101) {
+@@ -2207,9 +2269,11 @@ extern "C" void muse_hatch_start(void)
+     s_turn.texts = static_cast<char *>(psram_alloc(MAX_MSGS * TEXT_MAX));   /* captions just stay untimed without it */
+     s_pcm = static_cast<int16_t *>(psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t)));
+     s_pcm16 = static_cast<int16_t *>(psram_alloc((MINIMP3_MAX_SAMPLES_PER_FRAME + 8) * sizeof(int16_t)));
++    bool lines = true;
+     for (auto &s : s_streams) {
+         s.line = static_cast<char *>(psram_alloc(NDJSON_LINE_MAX));
+         s.cap = NDJSON_LINE_MAX;
++        if (!s.line) lines = false;
+     }
+     s_turn.tts_msg = -1;
+ #if CONFIG_MUSE_REALTIME_VOICE
+@@ -2217,9 +2281,14 @@ extern "C" void muse_hatch_start(void)
+ #endif
+     /* Stack in PSRAM: TLS, Noise and the MP3 decoder (~16 KB of scratch) all run here. */
+     if (!s_cmds || !s_events || !s_in || !s_out || !s_turn.chunk || !s_turn.mp3 || (VOICE_NOTE && !s_turn.note) || !s_pcm || !s_pcm16 ||
++        !lines ||
+         xTaskCreatePinnedToCoreWithCaps(hatch_task, "muse_chat", 48 * 1024, nullptr, 5, nullptr, 0,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+         ESP_LOGE(TAG, "start failed");
++        for (auto &s : s_streams) {   /* only the task uses these */
++            heap_caps_free(s.line);
++            s.line = nullptr;
++        }
+     }
+ }
+ 
 diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
 index 7818684..64dffd2 100644
 --- a/esp32/main/CMakeLists.txt
@@ -33,10 +174,36 @@ index 7818684..64dffd2 100644
      list(APPEND GADGET_SRCS "reterminal_sht4x.c")
  endif()
 diff --git a/esp32/main/Kconfig.projbuild b/esp32/main/Kconfig.projbuild
-index f70c11d..16054c6 100644
+index f70c11d..ef52bde 100644
 --- a/esp32/main/Kconfig.projbuild
 +++ b/esp32/main/Kconfig.projbuild
-@@ -538,6 +538,43 @@ menu "ESP32 Device SDK"
+@@ -225,6 +225,25 @@ menu "ESP32 Device SDK"
+             and dropped, and writing a 4-byte little-endian count to it makes
+             the device notify that many bytes back. Bench builds only.
+ 
++    config HOMEHUB_DMA_RESERVE_KB
++        int "Internal RAM kept for DMA and internal-only allocations (KB)"
++        depends on SPIRAM_USE_MALLOC && !IDF_TARGET_ESP32
++        range 0 128
++        default 64
++        help
++            Set aside before app_main as a heap of its own (main/main.c).
++            malloc() never takes from it and falls back to other internal RAM
++            and PSRAM instead: only requests that name their caps (DMA,
++            internal, 8-bit or 32-bit) do, such as AES DMA buffers and task
++            stacks. This replaces ESP-IDF's
++            CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL, which must stay 0: from
++            ESP-IDF v6.0.3 that pool also serves malloc(), and
++            heap_caps_get_minimum_free_size() counts it as empty from boot.
++            The classic ESP32 keeps ESP-IDF's reserve instead
++            (sdkconfig.defaults.esp32): its startup stacks hold the top
++            128 KB of internal RAM until main_task starts, after this
++            reserve is taken.
++
+     config HOMEHUB_FAST_GCM
+         bool "Faster AES-GCM GHASH (chips without a GCM engine)"
+         depends on MBEDTLS_HARDWARE_AES && !MBEDTLS_HARDWARE_GCM
+@@ -538,6 +557,43 @@ menu "ESP32 Device SDK"
              switch is on, the button keeps its setup role (tap to confirm
              pairing, hold to reset).
  
@@ -187,8 +354,68 @@ index 69b8035..c0c5ace 100644
    espressif/esp_websocket_client: "~1.2"
    espressif/cjson: "~1.7"
    espressif/led_strip: "~3.0"
+diff --git a/esp32/main/main.c b/esp32/main/main.c
+index 7f0c67d..4b44c7c 100644
+--- a/esp32/main/main.c
++++ b/esp32/main/main.c
+@@ -20,6 +20,13 @@
+ #if CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
+ #include "esp_psram.h"
+ #endif
++#if CONFIG_HOMEHUB_DMA_RESERVE_KB > 0
++#include <stdlib.h>
++#include <sys/param.h>
++#include "esp_heap_caps.h"
++#include "esp_heap_caps_init.h"
++#include "esp_psram.h"
++#endif
+ #include "diagnostic_log.h"
+ #if CONFIG_MUSE_POWER_TEST
+ #include "muse_power_test.h"
+@@ -47,6 +54,41 @@ static void sticky_power_hold(void) {
+ }
+ #endif
+ 
++#if CONFIG_HOMEHUB_DMA_RESERVE_KB > 0
++// Internal RAM kept for DMA-capable and internal-only requests: its own heap,
++// whose caps leave out MALLOC_CAP_DEFAULT so malloc() never takes from it. A
++// constructor runs before main_task, while ESP-IDF still counts a new heap in
++// heap_caps_get_minimum_free_size() (v6.0.3 counts later ones as empty).
++__attribute__((constructor)) static void reserve_dma_pool(void) {
++    if (!esp_psram_is_initialized()) {
++        return;
++    }
++    static const uint32_t caps[] = {
++        0, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL, MALLOC_CAP_8BIT | MALLOC_CAP_32BIT,
++    };
++    // Carve from the regular heaps only: with DEFAULT in the mask, a chunk
++    // can't come out of the reserve registered on an earlier pass.
++    const uint32_t src = MALLOC_CAP_DEFAULT | MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL;
++    // Pieces of at least 1 KB: a smaller one may not make a working heap, so a
++    // remainder under 1 KB stays in the regular heap.
++    const size_t min_piece = 1024;
++    size_t left = (size_t)CONFIG_HOMEHUB_DMA_RESERVE_KB * 1024;
++    while (left >= min_piece) {
++        size_t n = MIN(heap_caps_get_largest_free_block(src), left);
++        void *p = n >= min_piece ? heap_caps_malloc(n, src) : NULL;
++        if (p && heap_caps_add_region_with_caps(caps, (intptr_t)p, (intptr_t)p + n - 1) != ESP_OK) {
++            heap_caps_free(p);
++            p = NULL;
++        }
++        if (!p) {
++            ESP_EARLY_LOGE("link.main", "DMA reserve: %u bytes not reserved", (unsigned)left);
++            abort();
++        }
++        left -= n;
++    }
++}
++#endif
++
+ void app_main(void) {
+ #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
+     sticky_power_hold();
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..85a934d 100644
+index 47f0972..0ad0afb 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -16,6 +16,9 @@
@@ -273,6 +500,119 @@ index 47f0972..85a934d 100644
  
      // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
      // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
+@@ -2044,6 +2079,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
+     lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
+ }
+ 
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++// TLS session resumption for the VM WebSocket (CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS):
++// a reconnect offers the last session's id (or RFC 5077 ticket), and an edge
++// that kept it resumes, skipping the certificate chain and the ECDHE. The
++// server was verified against the CA bundle when the session was made; a
++// server that doesn't resume falls back to a full handshake, verified against
++// the same bundle (crt_bundle_attach stays set). Kept per host: a session is
++// never offered to another one. Session-task-owned.
++struct tls_resume_t {
++    esp_tls_client_session_t *session;
++    char *host;   // the host it was made with (heap copy)
++};
++
++static tls_resume_t s_tls_resume;
++
++static void tls_resume_forget(tls_resume_t *t) {
++    if (t->session) esp_tls_free_client_session(t->session);
++    free(t->host);
++    t->session = nullptr;
++    t->host = nullptr;
++}
++
++static void tls_resume_offer(tls_resume_t *t, const char *host, esp_tls_cfg_t *cfg) {
++    if (t->session && (!t->host || strcmp(t->host, host) != 0)) tls_resume_forget(t);
++    cfg->client_session = t->session;
++}
++
++// After a successful handshake: keep this connection's session for the next.
++static void tls_resume_keep(tls_resume_t *t, const char *host, esp_tls_t *tls) {
++    size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
++    esp_tls_client_session_t *fresh = esp_tls_get_client_session(tls);
++    char *copy = fresh ? strdup(host) : nullptr;
++    if (!copy) {   // no memory: no resumption next time, nothing else changes
++        if (fresh) esp_tls_free_client_session(fresh);
++        tls_resume_forget(t);
++        return;
++    }
++    tls_resume_forget(t);
++    t->session = fresh;
++    t->host = copy;
++    ESP_LOGI(TAG, "TLS session kept for resumption: %d B of internal RAM",
++             (int)before - (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
++}
++
++// After a failed connect. One that never reached TLS (DNS, the TCP connect or
++// a proxy failed, as while Wi-Fi is down) is still in ESP_TLS_INIT and says
++// nothing about the session: keep it, so the reconnect still resumes. Once TLS
++// began (a handshake or verification error, or a server refusing the offered
++// session), the session may be what failed: never retry with it.
++static void tls_resume_failed(tls_resume_t *t, esp_tls_t *tls) {
++    esp_tls_conn_state_t state = ESP_TLS_FAIL;
++    if (esp_tls_get_conn_state(tls, &state) != ESP_OK || state != ESP_TLS_INIT) tls_resume_forget(t);
++}
++#endif
++
+ static session_result_t run_session(stack_monitor_t *stack) {
+     session_result_t result = SESSION_FAILED;
+     uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
+@@ -2053,24 +2143,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
+     pending_json_body control_tx;
+     identity_fetch identity = {};
+ 
+-    // 1. TLS connect
+-    esp_tls_t *tls = esp_tls_init();
++    // 1. TLS connect. One copy of the host for the whole handshake: setup can
++    // rewrite s_noise_host from another task (noise_ctrl_set_host()), and a
++    // kept session must be filed under the host it was made with.
++    char *tls_host = strdup(s_noise_host);
++    esp_tls_t *tls = tls_host ? esp_tls_init() : nullptr;
+     if (!tls) {
++        free(tls_host);
+         ESP_LOGE(TAG, "esp_tls_init failed");
+         return SESSION_FAILED;
+     }
+     esp_tls_cfg_t cfg = {};
+-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
++    cfg.crt_bundle_attach = esp_crt_bundle_attach;   // a fallback full handshake verifies as always
+     cfg.timeout_ms = 15000;
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++    tls_resume_offer(&s_tls_resume, tls_host, &cfg);
++#endif
++    int64_t tls_t0 = esp_timer_get_time();
+ 
+-    int r = esp_tls_conn_new_sync(s_noise_host, static_cast<int>(strlen(s_noise_host)),
++    int r = esp_tls_conn_new_sync(tls_host, static_cast<int>(strlen(tls_host)),
+                                   NOISE_PORT, &cfg, tls);
+     if (r != 1) {
+         ESP_LOGE(TAG, "TLS connect failed: %d", r);
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++        tls_resume_failed(&s_tls_resume, tls);
++#endif
+         esp_tls_conn_destroy(tls);
++        free(tls_host);
+         return SESSION_FAILED;
+     }
+-    ESP_LOGI(TAG, "TLS connected to %s:%d (vm_id=%s)", s_noise_host, NOISE_PORT, s_vm_id);
++    {
++        bool offered = false;
++#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
++        offered = cfg.client_session != nullptr;
++        tls_resume_keep(&s_tls_resume, tls_host, tls);
++#endif
++        ESP_LOGI(TAG, "TLS connected to %s:%d (vm_id=%s) in %lld ms%s", tls_host, NOISE_PORT, s_vm_id,
++                 (long long)((esp_timer_get_time() - tls_t0) / 1000), offered ? ", last session offered" : "");
++        free(tls_host);
++    }
+     // Send each write at once. With Nagle's algorithm on, a small write (a
+     // tunnel batch holding a lone handshake packet or a short reply) waited
+     // until everything sent before it was acknowledged, adding ~100 ms to
 diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
 index 1602c22..6948fde 100644
 --- a/esp32/main/sdk_token_console.c
@@ -303,3 +643,300 @@ index 1602c22..6948fde 100644
      if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
      const char *token = line + strlen(COMMAND);
      if (!identity_sdk_token_valid(token)) {
+diff --git a/esp32/sdkconfig.defaults b/esp32/sdkconfig.defaults
+index 331bd09..0765d2f 100644
+--- a/esp32/sdkconfig.defaults
++++ b/esp32/sdkconfig.defaults
+@@ -55,11 +55,15 @@ CONFIG_SPIRAM_SPEED_80M=y
+ CONFIG_SPIRAM_BOOT_INIT=y
+ CONFIG_SPIRAM_USE_MALLOC=y
+ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
+-# Reserve 64 KB internal SRAM from the PSRAM fallback allocator. With BLE
+-# active (~80 KB NimBLE), the default 32 KB reserve left too little contiguous
+-# internal SRAM for HW AES DMA buffers under burst TLS ("esp-aes: Failed to
+-# allocate memory").
+-CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
++# Keep 64 KB of internal SRAM for DMA and internal-only allocations
++# (CONFIG_HOMEHUB_DMA_RESERVE_KB, main/main.c). With BLE active (~80 KB
++# NimBLE), a 32 KB reserve left too little contiguous internal SRAM for HW AES
++# DMA buffers under burst TLS ("esp-aes: Failed to allocate memory").
++# ESP-IDF's own reserve stays off, except on the classic ESP32
++# (sdkconfig.defaults.esp32): from v6.0.3 it also serves malloc(), and
++# heap_caps_get_minimum_free_size() counts it as empty.
++CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0
++CONFIG_HOMEHUB_DMA_RESERVE_KB=64
+ # Keep GDMA control functions in IRAM. C5 can DMA payloads in PSRAM;
+ # AES DMA descriptors still require DMA-capable internal SRAM.
+ CONFIG_GDMA_CTRL_FUNC_IN_IRAM=y
+@@ -142,6 +146,14 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+ CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
+ CONFIG_ESP_TLS_USING_MBEDTLS=y
+ 
++# Resume the VM WebSocket's last TLS session on a reconnect (Link's control
++# session, main/noise_control.cpp, and Muse's voice session): the edge
++# resumes TLS 1.2 sessions by id, which skips the certificate chain and the
++# ECDHE. A session costs a few hundred bytes (no peer certificate kept:
++# MBEDTLS_SSL_KEEP_PEER_CERTIFICATE stays off); a fallback full handshake
++# verifies against the CA bundle as always.
++CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y
++
+ # Community v5 pairing uses ephemeral ECDH without a manufacturer credential.
+ # Release overlays opt into deterministic eFuse ECDSA for official v5 pairing.
+ # The production fleet scalar is shared, so deterministic signing is mandatory.
+diff --git a/esp32/tests/test_muse_chat_session.py b/esp32/tests/test_muse_chat_session.py
+index f058cdd..da62b41 100644
+--- a/esp32/tests/test_muse_chat_session.py
++++ b/esp32/tests/test_muse_chat_session.py
+@@ -569,3 +569,252 @@ int main(int argc, char **argv) {
+             for name, case in [('dictated', 21), ('typed', 22)]:
+                 with self.subTest(turn=name, watcher=watcher):
+                     self.run_case(case, watcher=watcher)
++
++
++class ChatSessionWebSocket(unittest.TestCase):
++    """The production ws_recv against a scripted TLS stream."""
++
++    @classmethod
++    def setUpClass(cls):
++        cls.tmp = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.tmp.cleanup)
++        out = Path(cls.tmp.name)
++        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
++        io = source[source.index('static bool write_all('):source.index('static bool ws_send_binary(')]
++        recv = source[source.index('static ssize_t ws_recv('):source.index('/* Query escaping')]
++        code = r'''
++#include <cassert>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <sys/types.h>
++typedef struct esp_tls esp_tls_t;
++#define ESP_TLS_ERR_SSL_WANT_READ (-0x6900)
++#define ESP_TLS_ERR_SSL_WANT_WRITE (-0x6880)
++#define IO_TIMEOUT_US (15 * 1000000LL)
++static const char *TAG = "test", *last_error;
++#define ESP_LOGW(tag, ...) ((void)(tag))
++#define ESP_LOGE(tag, fmt, ...) ((void)(tag), last_error = (fmt))
++static int64_t clock_us;
++static int64_t now_us() { return clock_us; }
++static void vTaskDelay(int) { clock_us += 1000000; }
++static uint8_t in[2048], sent[2048];
++static size_t in_len, in_pos, sent_len;
++static ssize_t esp_tls_conn_read(esp_tls_t *, void *buf, size_t len) {
++    if (in_pos == in_len) return ESP_TLS_ERR_SSL_WANT_READ;
++    size_t n = in_len - in_pos < len ? in_len - in_pos : len;
++    memcpy(buf, in + in_pos, n);
++    in_pos += n;
++    return (ssize_t)n;
++}
++static ssize_t esp_tls_conn_write(esp_tls_t *, const void *buf, size_t len) {
++    assert(sent_len + len <= sizeof(sent));
++    memcpy(sent + sent_len, buf, len);
++    sent_len += len;
++    return (ssize_t)len;
++}
++''' + io + recv + r'''
++static void reset() { in_len = in_pos = sent_len = 0; last_error = nullptr; clock_us = 0; }
++static void push(uint8_t b) { assert(in_len < sizeof(in)); in[in_len++] = b; }
++/* A server frame with the shortest length form; masked if asked. */
++static void frame(uint8_t opcode, const uint8_t *payload, size_t len, bool masked = false) {
++    static const uint8_t key[4] = { 0x37, 0xfa, 0x21, 0x3d };
++    push(0x80 | opcode);
++    uint8_t m = masked ? 0x80 : 0;
++    if (len < 126) {
++        push(m | len);
++    } else if (len <= 0xffff) {
++        push(m | 126); push(len >> 8); push(len & 0xff);
++    } else {
++        push(m | 127);
++        for (int i = 7; i >= 0; i--) push((uint64_t)len >> (8 * i));
++    }
++    if (masked) for (int i = 0; i < 4; i++) push(key[i]);
++    for (size_t i = 0; i < len; i++) push(payload[i] ^ (masked ? key[i & 3] : 0));
++}
++static uint8_t payload[1024];
++static void pings_get_exact_pongs() {
++    for (size_t i = 0; i < sizeof(payload); i++) payload[i] = (uint8_t)(i * 7 + 1);
++    static const uint8_t after[] = { 'a', 'f', 't', 'e', 'r' };
++    for (size_t len : { 0, 1, 124, 125 }) {
++        for (bool masked : { false, true }) {
++            reset();
++            frame(0x9, payload, len, masked);
++            frame(0x2, after, sizeof(after), masked);
++            uint8_t buf[256];
++            assert(ws_recv(nullptr, buf, sizeof(buf), true) == -3);
++            assert(sent_len == 6 + len);
++            const uint8_t pong[6] = { 0x8A, (uint8_t)(0x80 | len), 0, 0, 0, 0 };
++            assert(!memcmp(sent, pong, 6) && !memcmp(sent + 6, payload, len));
++            assert(ws_recv(nullptr, buf, sizeof(buf), true) == (ssize_t)sizeof(after));
++            assert(!memcmp(buf, after, sizeof(after)) && in_pos == in_len && !last_error);
++        }
++    }
++}
++static void long_control_frames_fail() {
++    for (size_t i = 0; i < sizeof(payload); i++) payload[i] = (uint8_t)(i * 7 + 1);
++    for (uint8_t opcode : { 0x9, 0xA, 0x8 }) {
++        for (size_t len : { 126, 200, 1000 }) {
++            reset();
++            frame(opcode, payload, len);
++            frame(0x2, payload, 5);
++            uint8_t buf[1024];
++            assert(ws_recv(nullptr, buf, sizeof(buf), true) == -1);
++            assert(sent_len == 0 && last_error && strstr(last_error, "control frame"));
++        }
++    }
++    /* Data frames of the same sizes still arrive whole. */
++    for (size_t len : { 126, 200, 1000 }) {
++        reset();
++        frame(0x2, payload, len, true);
++        uint8_t buf[1024];
++        assert(ws_recv(nullptr, buf, sizeof(buf), true) == (ssize_t)len);
++        assert(!memcmp(buf, payload, len) && sent_len == 0 && in_pos == in_len && !last_error);
++    }
++}
++int main(int argc, char **argv) {
++    assert(argc == 2);
++    switch (atoi(argv[1])) {
++    case 0: pings_get_exact_pongs(); return 0;
++    case 1: long_control_frames_fail(); return 0;
++    default: return 2;
++    }
++}
++'''
++        (out / 'ws.cpp').write_text(code)
++        result = subprocess.run(
++            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
++             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
++             str(out / 'ws.cpp'), '-o', str(out / 'ws')],
++            capture_output=True, text=True)
++        if result.returncode:
++            raise AssertionError(result.stdout + result.stderr)
++        cls.binary = out / 'ws'
++
++    def run_case(self, case):
++        result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++
++    def test_pings_up_to_125_bytes_get_an_exact_pong_and_the_stream_stays_in_step(self):
++        self.run_case(0)
++
++    def test_control_frames_over_125_bytes_fail_the_connection_without_a_pong(self):
++        self.run_case(1)
++
++
++class ChatSessionStart(unittest.TestCase):
++    """The production muse_hatch_start() with allocations that can fail."""
++
++    @classmethod
++    def setUpClass(cls):
++        cls.tmp = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.tmp.cleanup)
++        out = Path(cls.tmp.name)
++        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
++        constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
++        kinds = source.index('enum kind_t')
++        kinds = source[kinds:source.index('\n', kinds) + 1]
++        streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
++        start = source.index('extern "C" void muse_hatch_start(void)')
++        start = source[start:source.index('\n}\n', start) + 3]
++        code = r'''
++#include <cassert>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#define CONFIG_MUSE_LATEST_REPLY 0
++#define CONFIG_MUSE_REALTIME_VOICE 0
++#define MALLOC_CAP_SPIRAM 1
++#define MALLOC_CAP_8BIT 2
++#define pdPASS 1
++#define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
++#define MUSE_HATCH_NOTE_TAIL "\"}]}"
++static const char *TAG = "test", *last_error;
++#define ESP_LOGE(tag, fmt, ...) ((void)(tag), last_error = (fmt))
++typedef void *QueueHandle_t;
++typedef void *StreamBufferHandle_t;
++struct cmd_t { int unused; };
++struct ev_t { int unused; };
++struct cJSON_Hooks { void *(*malloc_fn)(size_t); void (*free_fn)(void *); };
++static void cJSON_InitHooks(cJSON_Hooks *) {}
++''' + constants + kinds + streams + r'''
++static QueueHandle_t s_cmds, s_events;
++static StreamBufferHandle_t s_in, s_out;
++static struct { uint8_t *chunk, *mp3, *note; char *texts; int tts_msg; } s_turn;
++static int16_t *s_pcm, *s_pcm16;
++/* Stream line buffers are the only NDJSON_LINE_MAX allocations here. */
++static int fail_line = -1, line_allocs, lines_live, tasks, task_result = pdPASS;
++static void *psram_alloc(size_t n) {
++    if (n != NDJSON_LINE_MAX) return malloc(n);
++    if (line_allocs++ == fail_line) return nullptr;
++    lines_live++;
++    return malloc(n);
++}
++static void *json_alloc(size_t n) { return malloc(n); }
++static void heap_caps_free(void *p) { if (p) lines_live--; free(p); }   /* only line buffers are freed */
++static char handles[8];
++static int next_handle;
++static QueueHandle_t xQueueCreateWithCaps(int, size_t, int) { return &handles[next_handle++]; }
++static QueueHandle_t xQueueCreate(int, size_t) { return &handles[next_handle++]; }
++static StreamBufferHandle_t xStreamBufferCreateWithCaps(size_t, size_t, int) { return &handles[next_handle++]; }
++static void hatch_task(void *) {}
++static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *, int, void *, int, void *, int, int) {
++    assert(fn == hatch_task);
++    tasks++;
++    return task_result;
++}
++''' + start + r'''
++static void started() {
++    muse_hatch_start();
++    assert(tasks == 1 && !last_error && line_allocs == MAX_STREAMS && lines_live == MAX_STREAMS);
++    for (const auto &s : s_streams) assert(s.line && s.cap == NDJSON_LINE_MAX);
++}
++static void failed() {
++    muse_hatch_start();
++    assert(last_error && strstr(last_error, "start failed") && lines_live == 0);
++    for (const auto &s : s_streams) assert(!s.line);
++}
++int main(int argc, char **argv) {
++    assert(argc == 2);
++    int c = atoi(argv[1]);
++    if (c == 0) {
++        started();
++    } else if (c <= MAX_STREAMS) {
++        fail_line = c - 1;   /* that stream's line buffer */
++        failed();
++        assert(tasks == 0);
++    } else if (c == MAX_STREAMS + 1) {
++        task_result = 0;
++        failed();
++        assert(tasks == 1);
++    } else {
++        return 2;
++    }
++    return 0;
++}
++'''
++        (out / 'start.cpp').write_text(code)
++        result = subprocess.run(
++            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
++             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
++             str(out / 'start.cpp'), '-o', str(out / 'start')],
++            capture_output=True, text=True)
++        if result.returncode:
++            raise AssertionError(result.stdout + result.stderr)
++        cls.binary = out / 'start'
++
++    def run_case(self, case):
++        result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++
++    def test_start_with_every_buffer_starts_the_task(self):
++        self.run_case(0)
++
++    def test_a_missing_stream_line_buffer_fails_the_start_and_frees_the_others(self):
++        for case in range(1, 7):
++            with self.subTest(stream=case - 1):
++                self.run_case(case)
++
++    def test_a_failed_task_start_frees_the_stream_line_buffers(self):
++        self.run_case(7)

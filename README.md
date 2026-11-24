@@ -77,9 +77,11 @@ After flashing, pair the BOX-3 in Muse and set up Wi-Fi. The camera and sensors 
 python3 scripts/check.py
 ```
 
-This runs 26 host tests covering the button, sensor, camera, device registration and transport. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
+This runs 51 host tests covering the button, sensor, camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
 
 Verified on hardware: live DHT11 readings, the BOX-3 fetching a 640 × 480 JPEG over I²C, the server accepting the command registration, and use from Muse text chat and voice. Realtime voice on the service side still depends on the account and the Muse version.
+
+The memory and connection update was also retested on the BOX-3: boot, command registration, fresh sensor readings, JPEG capture, and two voice-session reconnects. Calls with the actual microphone and speaker still need to be confirmed separately. Firmware builds pass for both the BOX-3 and the Waveshare S3 1.75C; the latter is compile-tested only.
 
 USB diagnostic commands:
 
@@ -91,6 +93,19 @@ USB diagnostic commands:
 `device_test` reports the device identity and the current sensor cache; `camera_test` asynchronously returns one JPEG as Base64.
 
 The Wi-Fi static TX buffer count is set to 4 to keep enough DMA memory for sending the command list. When checking logs, look for both `sent link.register` and `link.register acked`. A successful WebSocket connection alone does not confirm that the commands were delivered.
+
+## Memory and connection fixes
+
+The following upstream fixes are applied on top of the pinned SDK version; the source commit is recorded in `upstream.json`:
+
+- [#468](https://github.com/facebookincubator/muse-gadget-sdk/pull/468): the control and voice WebSockets each keep one RAM-only, server-bound TLS session to try resuming on reconnect.
+- [#475](https://github.com/facebookincubator/muse-gadget-sdk/pull/475): the control connection keeps its cache when it fails at the DNS/TCP stage; a failed TLS handshake or verification clears it.
+- [#481](https://github.com/facebookincubator/muse-gadget-sdk/pull/481): oversized WebSocket control frames are rejected; if the chat stream buffer cannot be allocated, it is fully cleaned up and does not start.
+- [#491](https://github.com/facebookincubator/muse-gadget-sdk/pull/491): the 64 KB DMA reserve moves to a separate firmware-managed heap, so ESP-IDF v6.0.3's general `malloc()` cannot consume it.
+
+This profile uses `CONFIG_HOMEHUB_DMA_RESERVE_KB=64` and `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0`; the build check rejects enabling both reserves at once. TLS resumption still performs normal certificate verification, and falls back to a full handshake when the server declines to resume.
+
+If you have an older `.sdk/`, preserve your local changes first, move the folder outside the project, and run `prepare.py` and `build.py` to generate fresh settings. An old `sdkconfig` may enable both DMA reserves and cannot be reused as is.
 
 ## Project layout and license
 

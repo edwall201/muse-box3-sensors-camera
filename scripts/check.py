@@ -21,7 +21,8 @@ def main():
                                          "-Wno-unused-command-line-argument"])
     modules = ["test_box3_device", "test_grove_camera", "test_camera", "test_link_dht_sensor",
                "test_call_button", "test_link_ota", "test_link_transport_contract",
-               "test_link_diagnostic_log"]
+               "test_link_diagnostic_log", "test_dma_reserve_config", "test_link_tls_resume",
+               "test_muse_chat_session"]
     subprocess.run([sys.executable, "-m", "unittest", *modules, "-v"],
                    cwd=sdk, env=env, check=True)
 

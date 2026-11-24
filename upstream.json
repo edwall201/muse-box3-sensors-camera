@@ -1,5 +1,27 @@
 {
   "repository": "https://github.com/facebookincubator/muse-gadget-sdk.git",
   "commit": "463bd2a05380fea4211b0099ad0f70933c108b20",
-  "esp_idf": "v6.0.3"
+  "esp_idf": "v6.0.3",
+  "backports": [
+    {
+      "commit": "935bdf0960f98888ecb1a30367a138f709f52c0e",
+      "pull_request": 468,
+      "purpose": "TLS session resumption"
+    },
+    {
+      "commit": "a05373b501d51591f81865aef54cde536601fc4a",
+      "pull_request": 475,
+      "purpose": "Retain TLS sessions across pre-handshake network failures"
+    },
+    {
+      "commit": "92418abc7a9957ae101b4b0024b979967dbfed9f",
+      "pull_request": 481,
+      "purpose": "Reject oversized WebSocket control frames and handle stream allocation failure"
+    },
+    {
+      "commit": "e17081a45941415d483642dbe21c2a2e6ef85a13",
+      "pull_request": 491,
+      "purpose": "Keep ordinary malloc allocations out of the internal DMA reserve"
+    }
+  ]
 }

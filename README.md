@@ -1,6 +1,6 @@
-# Muse BOX-3: Camera, Temperature/Humidity and Call Button
+# Muse BOX-3: Camera, Temperature/Humidity, Call Button and "Hey Muse"
 
-Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision AI V2 / OV5647 camera and an external call button.
+Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision AI V2 / OV5647 camera, an external call button and a "Hey Muse" wake word.
 
 | Feature | Interface |
 |---|---|
@@ -9,6 +9,7 @@ Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision A
 | Device guide | `device.guide`; hardware usage notes generated from the enabled features |
 | Realtime voice | The Muse SDK's built-in calls |
 | External button | GPIO41; press to start a call, press again to hang up |
+| Wake word | Say "Hey Muse" on the home screen to start a call; on-device microWakeWord model, no wiring |
 
 ## Hardware and wiring
 
@@ -77,7 +78,7 @@ After flashing, pair the BOX-3 in Muse and set up Wi-Fi. The camera and sensors 
 python3 scripts/check.py
 ```
 
-This runs 51 host tests covering the button, sensor, camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
+This runs 55 host tests covering the button, wake word, sensor, camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
 
 Verified on hardware: live DHT11 readings, the BOX-3 fetching a 640 × 480 JPEG over I²C, the server accepting the command registration, and use from Muse text chat and voice. Realtime voice on the service side still depends on the account and the Muse version.
 
@@ -93,6 +94,54 @@ USB diagnostic commands:
 `device_test` reports the device identity and the current sensor cache; `camera_test` asynchronously returns one JPEG as Base64.
 
 The Wi-Fi static TX buffer count is set to 4 to keep enough DMA memory for sending the command list. When checking logs, look for both `sent link.register` and `link.register acked`. A successful WebSocket connection alone does not confirm that the commands were delivered.
+
+## "Hey Muse" wake word
+
+Say **"Hey Muse"** while the BOX-3 shows the home screen and it starts a call, the same as pressing the call button. Nothing needs to be wired: the wake word listens to the idle microphone audio the voice task already reads, so it pauses by itself during calls and voice notes, and while the hardware mute switch is on.
+
+| Item | Value |
+|---|---|
+| Engine | [microWakeWord](https://github.com/kahrendt/microWakeWord) streaming model on TensorFlow Lite Micro (`espressif/esp-tflite-micro`) |
+| Audio features | `esphome/esp-micro-speech-features`, the same 40-channel frontend microWakeWord trains with |
+| Model | `overlay/esp32/main/wake_word_model.tflite`, 62 KB, trained with [`training/hey_muse_training.ipynb`](training/hey_muse_training.ipynb) |
+| Memory | Model, 32 KB tensor arena and frontend in PSRAM; about 280 bytes of internal RAM. The internal heap's low-water mark stays at 18 KB, as without the wake word |
+| Detection | Mean probability of the last five inferences above 0.98 (`CONFIG_HOMEHUB_BOX3_WAKE_WORD_CUTOFF=250`) |
+| Profile | `devices/sdkconfig.muse-espressif-box-3-wakeword`, included by `scripts/build.py` |
+
+The model's test after training (quantized streaming model, AUC 0.91):
+
+| Cutoff | Missed wake words | False activations per hour |
+|---|---|---|
+| 0.99 | 6% | 1.7 |
+| **0.98 (default)** | **4%** | **2.0** |
+
+On the BOX-3, "Hey Muse" said in a room started calls with mean probabilities of 0.98 and 1.00, and a quiet room stayed below 0.20. The false activation rate above comes from the training test set; it has not been measured over hours of everyday use yet. If it triggers too often, raise the cutoff to 252–253 (0.99); if it misses, lower it toward 245.
+
+The model was trained on synthetic speech and on background audio whose licenses only allow **personal, non-commercial use**, so the same applies to `wake_word_model.tflite`.
+
+### Training the model
+
+[`training/hey_muse_training.ipynb`](training/hey_muse_training.ipynb) is microWakeWord's basic training notebook, adapted for "Hey Muse" and for the 2026 Colab environment. It ran on a free Google Colab GPU: 2,000 TTS samples of `hey_mews` (Piper, LibriTTS-R voices) mixed with room echoes, AudioSet and FMA, against microWakeWord's negative speech, dinner-party and no-speech features, for 10,000 steps. The best validation (step 7,500) reached 96.9% recall at cutoff 0.95. The notebook keeps its outputs, including the full training log.
+
+To train a different word, change `target_word`, run the cells in order, and replace `wake_word_model.tflite` with the downloaded `stream_state_internal_quant.tflite`. Pick the cutoff from the test table printed at the end of training.
+
+### Difficulties along the way
+
+**On the device**
+
+- **ESP-SR WakeNet came first and didn't fit.** Espressif's WakeNet ("Hi ESP") detected reliably, but it only offers fixed words, and its libraries took 18 KB of static internal RAM plus 6–21 KB more for the model. With it loaded the voice session could not connect, and later the control link dropped while idle. Moving its IRAM code to flash and its buffers to PSRAM brought it down to about 13 KB, which still left the device unstable. microWakeWord replaced it: custom words, and almost nothing in internal RAM once setup allocations are steered to PSRAM.
+- **Small allocations land in internal RAM.** Allocations under `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` (4 KB) go to internal RAM even with PSRAM available; the frontend and TensorFlow Lite Micro make many of them. Setup now runs with `heap_caps_malloc_extmem_enable(0)`, which cut its internal RAM use from 11.6 KB to 280 bytes.
+- **A partial write scrambled the audio.** `xStreamBufferSend` can write only part of a chunk when the buffer is nearly full. An odd byte count shifted every later 16-bit sample by one byte, and the model heard -3 dBFS noise in a silent room. The firmware now writes whole chunks only.
+
+**In Colab** (Python 3.13, November 2026)
+
+- **The sample generator had changed.** `piper-phonemize-cross` has no Python 3.13 build, and `piper-sample-generator` v3 is now a pip package run as `python -m piper_sample_generator`; `generate_samples.py` no longer exists.
+- **The pip package is incomplete.** It leaves out `piper_train`, which the `.pt` voice generator needs, so the notebook takes that folder from the GitHub repository and adds it to `PYTHONPATH`. The voice's `en_US-libritts_r-medium.pt.json` is also not in the release and comes from the repository's `models/` folder.
+- **`datasets` 4.x changed how audio is returned.** It yields a torchcodec `AudioDecoder` instead of a `{"array", "path"}` dict, which breaks both the notebook and microWakeWord's own `clips.py`. The notebook pins `datasets>=3,<4` and needs a session restart afterwards.
+- **AudioSet moved from `.tar` archives to parquet.** The old `bal_train09.tar` returns 404, and the new parquet metadata can only be read by `datasets` 4.x. The notebook reads `bal_train/09.parquet` directly with `pyarrow` and decodes each clip with `soundfile`.
+- **Failed runs left empty folders.** The original download cell skips any folder that already exists, so empty folders from a failed attempt meant no background audio and an `AssertionError` in augmentation. The new cell refills empty folders.
+- **`audiomentations` was pinned too old.** `piper-sample-generator` requires 0.33.0, which lacks the `AddColorNoise` microWakeWord uses. After generating the samples, upgrading to 0.43.1 and restarting fixes it; pip's conflict warning can be ignored.
+- **Validation ran out of RAM.** At step 500 the first validation loads `validation_ambient` all at once: the dinner-party recordings split into a window every 100 ms, 116,022 windows or 3.8 GB of float32. Free Colab (about 12 GB) killed the process, which showed only as `^C`. Trimming each recording to fit 1 GB, and keeping the full set aside as `*_mmap_full`, let all 10,000 steps finish.
 
 ## Memory and connection fixes
 
@@ -112,6 +161,7 @@ If you have an older `.sdk/`, preserve your local changes first, move the folder
 - `overlay/`: BOX-3 feature code, configuration, tests and the hardware guide.
 - `patches/sdk-integration.patch`: integration changes for the pinned SDK version.
 - `scripts/`: prepare, build, flash and check tools.
+- `training/`: the Colab notebook that trained the "Hey Muse" model.
 - `upstream.json`: the Muse SDK source, version and ESP-IDF version.
 
 This project is licensed under Apache-2.0 and is based on a pinned version of the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the original license and dependency information.

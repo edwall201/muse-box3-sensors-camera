@@ -41,6 +41,9 @@ static const char s_guide[] =
     "An external button on GPIO41 also starts or ends a call from the home screen. "
     "When the screen is asleep, the first press wakes it.\n\n"
 #endif
+#if CONFIG_HOMEHUB_BOX3_WAKE_WORD
+    "Saying \"Hey Muse\" near the gadget also starts a call from the home screen.\n\n"
+#endif
     "Commands listed in this device's registration describe the features in this build. "
     "If it lists device.discover, that command scans its local network. "
     "The RESET button or reconnecting USB restarts the gadget.\n";

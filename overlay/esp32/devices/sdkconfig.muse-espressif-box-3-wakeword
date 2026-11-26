@@ -1,0 +1,4 @@
+# Saying "Hey Muse" starts a call, like the call button. The model is
+# main/wake_word_model.tflite (microWakeWord); training/ has how it was made.
+# Load after the BOX-3 and live-voice overlays.
+CONFIG_HOMEHUB_BOX3_WAKE_WORD=y

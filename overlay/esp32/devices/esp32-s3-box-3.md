@@ -215,6 +215,22 @@ this button to avoid selecting a menu item; a sleeping screen's first press
 wakes it. Do not hold BOOT while using GPIO41. The timer callback only posts
 input edges; existing Muse input and voice tasks handle setup and hang-up.
 
+### "Hey Muse" wake word
+
+The optional `devices/sdkconfig.muse-espressif-box-3-wakeword` overlay starts
+a call when it hears "Hey Muse", the same as a call button press. It needs no
+wiring: it listens to the same idle microphone audio the voice task already
+reads for its 320 ms pre-roll, so it stops listening during calls and voice
+notes and while the hardware mute switch is on. Settings menus ignore it.
+
+The model is a microWakeWord streaming model (`main/wake_word_model.tflite`,
+62 KB, trained as described in `training/`), run with TensorFlow Lite Micro.
+The model, its 32 KB tensor arena and the audio frontend are in PSRAM;
+measured on the BOX-3 it takes about 280 bytes of internal RAM, and the
+internal heap's low-water mark stays at 18 KB as without it. A detection
+needs the mean probability of the last five inferences above
+`CONFIG_HOMEHUB_BOX3_WAKE_WORD_CUTOFF` (default 250, i.e. 0.98).
+
 - BOOT/CONFIG (GPIO0): pairing confirmation, push-to-talk and wake from sleep.
 - The hardware microphone mute button cuts ADC power and its data output.
   The port reads its active-low status on GPIO1 and reinitializes the ES7210
@@ -224,8 +240,9 @@ input edges; existing Muse input and voice tasks handle setup and hang-up.
 - Power off puts the ESP32 into deep sleep and disables the backlight and
   speaker amplifier. It cannot disconnect USB power; dock peripherals may
   stay powered. BOOT/CONFIG or RESET wakes it.
-- Dock sensors, SD card, IR, battery telemetry, and wake-word detection are
-  not integrated. Voice uses the SDK's existing push-to-talk processing.
+- Dock sensors, SD card, IR and battery telemetry are not integrated. Voice
+  uses the SDK's existing push-to-talk processing; the optional wake word
+  only starts a call.
 
 ## Hardware verification
 

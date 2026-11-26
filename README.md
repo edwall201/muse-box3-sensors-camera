@@ -121,6 +121,12 @@ The model was trained on synthetic speech and on background audio whose licenses
 
 ### Training the model
 
+No ready-made "Hey Muse" model exists, so this one was trained for the project:
+
+- **microWakeWord's public models** cover only "Okay Nabu", "Hey Jarvis", "Alexa" and "Hey Mycroft". "Hey Jarvis" ran on the BOX-3 first to prove the firmware side.
+- **Espressif's ESP-SR WakeNet** ships fixed words such as "Hi ESP". A custom WakeNet word is a paid service from Espressif, and WakeNet also used more internal RAM than the BOX-3 can spare (see below).
+- **microWakeWord can be trained for any word** from synthetic speech, with no recordings needed, and its models run in PSRAM.
+
 [`training/hey_muse_training.ipynb`](training/hey_muse_training.ipynb) is microWakeWord's basic training notebook, adapted for "Hey Muse" and for the 2026 Colab environment. It ran on a free Google Colab GPU: 2,000 TTS samples of `hey_mews` (Piper, LibriTTS-R voices) mixed with room echoes, AudioSet and FMA, against microWakeWord's negative speech, dinner-party and no-speech features, for 10,000 steps. The best validation (step 7,500) reached 96.9% recall at cutoff 0.95. The notebook keeps its outputs, including the full training log.
 
 To train a different word, change `target_word`, run the cells in order, and replace `wake_word_model.tflite` with the downloaded `stream_state_internal_quant.tflite`. Pick the cutoff from the test table printed at the end of training.

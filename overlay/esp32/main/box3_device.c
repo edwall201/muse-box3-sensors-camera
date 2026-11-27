@@ -23,6 +23,9 @@ static const char s_guide[] =
     "and wait for its successful result before describing the scene. "
     "A new voice call does not make an earlier photo current. "
     "If capture fails, report the failure; never substitute a previous photo. "
+    "camera.detect runs the Grove's own AI model instead and returns only labels, "
+    "0-100 scores and box positions, no photo; it is quick for whether or how many "
+    "people or other model classes are present. "
     "The camera uses its own USB power and I2C on GPIO39 (SDA) and GPIO21 (SCL). "
     "There is no continuous camera stream. A missing camera returns an error.\n\n"
 #endif
@@ -77,6 +80,7 @@ bool box3_device_console_command(const char *line)
     cJSON_AddBoolToObject(root, "device.guide", true);
 #if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
     cJSON_AddBoolToObject(root, "camera.capture", true);
+    cJSON_AddBoolToObject(root, "camera.detect", true);
 #endif
 #if CONFIG_HOMEHUB_DHT_SENSOR
     cJSON *readings = dht_sensor_command();

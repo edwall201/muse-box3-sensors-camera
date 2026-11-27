@@ -67,11 +67,13 @@ int main(void) {
                 self.assertEqual(guide['format'], 'markdown')
                 self.assertLessEqual(len(guide['guide'].encode()), 2048)
                 self.assertEqual('camera.capture' in guide['guide'], enabled)
+                self.assertEqual('camera.detect' in guide['guide'], enabled)
                 self.assertEqual('sensors.read' in guide['guide'], enabled)
                 device = json.loads(output[1].split('@device ', 1)[1])
                 self.assertEqual(device['device_family'], 'gadget')
                 self.assertTrue(device['device.guide'])
                 self.assertEqual('camera.capture' in device, enabled)
+                self.assertEqual('camera.detect' in device, enabled)
                 self.assertEqual('sensors.read' in device, enabled)
                 if enabled:
                     self.assertEqual(device['sensors.read']['error']['code'], 'no_readings')
@@ -118,8 +120,10 @@ int main(void) {
                 self.assertIn('device.guide', commands)
                 self.assertEqual('camera.capture' in commands, enabled)
                 self.assertEqual('sensors.read' in commands, enabled)
+                self.assertEqual('camera.detect' in commands, enabled)
                 if enabled:
                     self.assertEqual(commands['camera.capture']['timeout_ms'], 30000)
+                    self.assertEqual(commands['camera.detect']['timeout_ms'], 20000)
 
 
 if __name__ == '__main__':

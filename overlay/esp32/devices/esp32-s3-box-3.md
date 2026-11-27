@@ -122,6 +122,31 @@ adds `camera.capture` for an OV5647 connected to Grove Vision AI V2. No
 inference model is required: the Grove firmware's `AT+SAMPLE=1` returns a
 JPEG for Muse to inspect. The Grove keeps its existing firmware.
 
+The same overlay adds `camera.detect`, which runs the model flashed on the
+Grove (with SenseCraft AI) once on the Grove itself, using `AT+INVOKE=1,0,1`,
+and returns only its results, without a photo:
+
+```json
+{"model": "Person Detection", "count": 1, "units": "fraction", "inference_ms": 42,
+ "objects": [{"label": "person", "score": 87, "x": 0.25, "y": 0.5, "w": 0.21, "h": 0.42}]}
+```
+
+`x`, `y` are the box centre and `w`, `h` its size. When the Grove's event
+includes the frame `resolution`, they are fractions of it (`units:
+"fraction"`); the documented SSCMA event can omit it, and then the Grove's
+pixel values are returned unchanged with `units: "pixels"`. Grove firmware
+2025.01.02 with a Face Detection model sends `resolution` (640x480), so its
+results are fractions; that firmware's own `count` can disagree with its box
+list, so `count` here is always computed from the results. Point models add
+`points`, and
+classification models add `classifications` with `label` and `score`.
+At most 20 entries are listed per kind; `count` keeps the total. Labels
+and the model name come from the description SenseCraft stores with
+`AT+INFO`; without it, labels fall back to `class N`. When no usable model is
+flashed, the Grove rejects `AT+INVOKE` and the command returns an error
+asking for one. Detection shares the capture's busy flag, has a 15-second
+deadline and does not transfer an image.
+
 BOX-3 builds describe themselves with the upstream gadget contract:
 `device_family: gadget`, `model_id: muse-gadget-espressif-box-3`, and a
 `device.guide` command. The guide describes only features enabled in that
@@ -182,8 +207,13 @@ Grove serial port during a BOX-3 capture because its USB control lines can
 reset the Grove. In Muse, ask it to take a photo with this device's
 `camera.capture` command and describe it.
 
+`>camera_detect\n` runs one detection and prints `@camera_detect` with the
+same payload as `camera.detect`, or an error. In Muse, ask whether anyone is
+in front of the device and whether it used `camera.detect`.
+
 References: [Grove circuit diagram](https://files.seeedstudio.com/wiki/grove-vision-ai-v2/Grove_Vision_AI_Module_V2_Circuit_Diagram.pdf),
-[Seeed SSCMA I2C implementation](https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA/blob/main/src/Seeed_Arduino_SSCMA.cpp).
+[Seeed SSCMA I2C implementation](https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA/blob/main/src/Seeed_Arduino_SSCMA.cpp),
+[SSCMA-Micro AT protocol](https://github.com/Seeed-Studio/SSCMA-Micro/blob/main/docs/protocol/at-protocol-en_US.md).
 
 ### Built-in controls
 

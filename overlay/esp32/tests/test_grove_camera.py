@@ -30,6 +30,7 @@ typedef struct {
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_INVALID_SIZE 0x104
+#define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_INVALID_RESPONSE 0x108
 #define ESP_ERR_TIMEOUT 0x107
 #define MALLOC_CAP_SPIRAM 1
@@ -80,7 +81,10 @@ class GroveCameraTest(unittest.TestCase):
 
     def test_camera_command_is_advertised_and_dispatched(self):
         for name, needle in [("main/noise_control.cpp", 'add_command(commands, "camera.capture"'),
-                             ("main/app.c", 'strcmp(command, "camera.capture")')]:
+                             ("main/app.c", 'strcmp(command, "camera.capture")'),
+                             ("main/noise_control.cpp", 'add_command(commands, "camera.detect"'),
+                             ("main/app.c", 'strcmp(command, "camera.detect")'),
+                             ("main/app.c", 'static void grove_detect_task(')]:
             text = (ROOT / name).read_text()
             pos = text.index(needle)
             condition = text[text.rfind("#if ", 0, pos):pos].splitlines()[0]
@@ -88,6 +92,8 @@ class GroveCameraTest(unittest.TestCase):
         text = (ROOT / "main/app.c").read_text()
         self.assertIn("#define camera_capture_base64 grove_camera_capture", text)
         self.assertIn('xTaskCreateWithCaps(watcher_camera_capture_task, "camera_capture"', text)
+        self.assertIn('xTaskCreateWithCaps(grove_detect_task, "camera_detect"', text)
+        self.assertIn('cJSON *payload = grove_camera_detect(&error);', text)
 
 
 if __name__ == "__main__":

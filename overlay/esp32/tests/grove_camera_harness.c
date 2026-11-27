@@ -4,7 +4,27 @@
 
 enum mode { HEALTHY, NACK, NO_REPLY, SENSOR_ERROR, SAMPLE_ERROR, BAD_IMAGE,
             BAD_BASE64, BAD_EVENT, OVERSIZED_AVAILABLE, ALLOC_FAIL, PADDED_JPEG,
-            BAD_IMAGE_ONCE };
+            BAD_IMAGE_ONCE,
+            /* AT+INVOKE detection */
+            INFO_PLAIN, INFO_ERROR, INFO_SILENT, NO_MODEL, INVOKE_EVENT_ERROR,
+            BAD_BOXES, NO_DATA, CLASSIFY, MANY_BOXES, NO_RESOLUTION, POINTS,
+            REAL_EMPTY, REAL_FACE };
+/* {"name":"Person Detection","classes":["person","cat"]}, as SenseCraft stores it. */
+#define INFO_BASE64 "eyJuYW1lIjoiUGVyc29uIERldGVjdGlvbiIsImNsYXNzZXMiOlsicGVyc29uIiwiY2F0Il19"
+/* Captured from a Grove Vision AI V2 (firmware 2025.01.02, SenseCraft
+ * "Face Detection") over its USB serial port: unquoted Base64 of
+ * {"uuid":"0x9001","name":"Face Detection",...,"classes":["Face"],...}. */
+#define REAL_INFO_BASE64 \
+    "eyJ1dWlkIjoiMHg5MDAxIiwibmFtZSI6IkZhY2UgRGV0ZWN0aW9uIiwidmVyc2lvbiI6IjEuMC4wIiwiY2F0ZWdv" \
+    "cnkiOiJPYmplY3QgRGV0ZWN0aW9uIiwibW9kZWxfdHlwZSI6IlRGTGl0ZSIsImFsZ29yaXRobSI6IllPTE8iLCJk" \
+    "ZXNjcmlwdGlvbiI6IlRoaXMgbW9kZWwgaXMgZm9yIGZhY2UgZGV0ZWN0aW9uLiIsImltYWdlIjoiaHR0cHM6Ly9m" \
+    "aWxlcy5zZWVlZHN0dWRpby5jb20vc3NjbWEvc3RhdGljL2RldGVjdGlvbl9mYWNlLnBuZyIsImNsYXNzZXMiOlsi" \
+    "RmFjZSJdLCJjb25maWciOnsiY29uZmlkZW5jZV90aHJlc2hvbGQiOjAuNSwiaW91X3RocmVzaG9sZCI6MC40NX0s" \
+    "ImRldmljZXMiOlsid2UyIl0sInVybCI6Imh0dHBzOi8vZmlsZXMuc2VlZWRzdHVkaW8uY29tL3NzY21hL21vZGVs" \
+    "X3pvby9kZXRlY3Rpb24vZmFjZV9kZXRlY3Rpb24vc3dpZnRfeW9sb18xeGIxNl8zMDBlX2NvY29fMzAwX2ludDhf" \
+    "c2hhMV8yMjg3Yjk1MTEwMTAwN2Q0Y2QxZDA5YzNkYTY4ZTUzZTZmMjNhMDcxX3ZlbGEudGZsaXRlIiwiYXV0aG9y" \
+    "IjoiU2VlZWQgU3R1ZGlvIiwibGljZW5zZSI6Ik1JVCJ9"
+static int invoke_count, info_count;
 static enum mode mode;
 static char queue[8192];
 static size_t pending, cursor, requested;
@@ -57,7 +77,68 @@ int i2c_bus_write_bytes(i2c_bus_device_handle_t dev, uint8_t mem, size_t n, cons
             pending = cursor = 0;
             /* A stale event ahead of BREAK must never become the new photo. */
             enqueue("\r{\"type\":1,\"name\":\"SAMPLE\",\"code\":0,\"data\":{\"image\":\"stale\"}}\n");
+            enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"boxes\":[[1,1,1,1,1,1]]}}\n");
             enqueue("\r{\"type\":0,\"name\":\"BREAK\",\"code\":0}\n");
+        } else if (!strcmp(at, "AT+INFO?\r\n")) {
+            info_count++;
+            if (mode == INFO_ERROR) enqueue("\r{\"type\":0,\"name\":\"INFO?\",\"code\":3}\n");
+            else if (mode == INFO_PLAIN)
+                enqueue("\r{\"type\":0,\"name\":\"INFO\",\"code\":0,\"data\":{\"info\":"
+                        "\"{\\\"name\\\":\\\"Plain\\\",\\\"classes\\\":[\\\"dog\\\"]}\"}}\n");
+            else if (mode == REAL_EMPTY || mode == REAL_FACE)
+                enqueue("\r{\"type\": 0, \"name\": \"INFO?\", \"code\": 0, \"data\": {\"crc16_maxim\": 63636, "
+                        "\"info\": \"" REAL_INFO_BASE64 "\"}}\n");
+            else if (mode != INFO_SILENT)
+                enqueue("\r{\"type\":0,\"name\":\"INFO?\",\"code\":0,\"data\":{\"crc16_maxim\":1,"
+                        "\"info\":\"\\\"" INFO_BASE64 "\\\"\"}}\n");
+        } else if (!strcmp(at, "AT+INVOKE=1,0,1\r\n")) {
+            invoke_count++;
+            if (mode == NO_MODEL) {
+                enqueue("\r{\"type\":0,\"name\":\"INVOKE\",\"code\":3}\n");
+                return ESP_OK;
+            }
+            if (mode == REAL_EMPTY || mode == REAL_FACE) {
+                /* Verbatim from the Grove: an extra MODEL reply first, and an
+                 * event whose "count" is not the number of boxes. */
+                enqueue("\r{\"type\": 0, \"name\": \"MODEL\", \"code\": 0, \"data\": {\"model\": {\"id\": 1, "
+                        "\"type\": 0, \"address\": 4194304, \"size\": 0}}}\n");
+                enqueue("\r{\"type\": 0, \"name\": \"INVOKE\", \"code\": 0, \"data\": {\"model\": {\"id\": 1, "
+                        "\"type\": 0, \"address\": 4194304, \"size\": 0}, \"algorithm\": {\"type\": 3, "
+                        "\"categroy\": 1, \"input_from\": 1, \"config\": {\"tscore\": 50, \"tiou\": 35}}, "
+                        "\"sensor\": {\"id\": 1, \"type\": 1, \"state\": 1, \"opt_id\": 2, "
+                        "\"opt_detail\": \"640x480 Auto\"}}}\n");
+                if (mode == REAL_EMPTY)
+                    enqueue("\r{\"type\": 1, \"name\": \"INVOKE\", \"code\": 0, \"data\": {\"count\": 1, "
+                            "\"perf\": [2, 20, 0], \"boxes\": [], \"resolution\": [640, 480], \"rotate\": 0}}\n");
+                else /* a face in view; x, y is the box centre */
+                    enqueue("\r{\"type\": 1, \"name\": \"INVOKE\", \"code\": 0, \"data\": {\"count\": 1, "
+                            "\"perf\": [2, 20, 0], \"boxes\": [[259, 97, 185, 180, 80, 0]], "
+                            "\"resolution\": [640, 480]}}\n");
+                return ESP_OK;
+            }
+            enqueue("\r{\"type\":0,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"model\":{\"id\":1}}}\n");
+            if (mode == INVOKE_EVENT_ERROR) enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":1}\n");
+            else if (mode == NO_DATA) enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0}\n");
+            else if (mode == BAD_BOXES)
+                enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"boxes\":[[1,2,\"x\"]]}}\n");
+            else if (mode == CLASSIFY)
+                enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"classes\":[[91,1]],"
+                        "\"resolution\":[96,96]}}\n");
+            else if (mode == POINTS)
+                enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"points\":[[48,24,80,0]],"
+                        "\"resolution\":[96,96]}}\n");
+            else if (mode == MANY_BOXES) {
+                enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"boxes\":[");
+                for (int i = 0; i < 25; i++) enqueue(i ? ",[10,10,4,4,50,0]" : "[10,10,4,4,50,0]");
+                enqueue("],\"resolution\":[192,192]}}\n");
+            } else
+                /* A person centred 1/4 across, plus an unknown class 7 and an
+                 * oversized box: labels fall back, positions clamp to [0, 1]. */
+                enqueue(mode == NO_RESOLUTION
+                        ? "\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"boxes\":[[48,96,40,80,87,0]]}}\n"
+                        : "\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"count\":2,"
+                          "\"perf\":[5,42,1],\"boxes\":[[48,96,40,80,87,0],[300,10,400,20,140,7]],"
+                          "\"resolution\":[192,192]}}\n");
         } else if (!strcmp(at, "AT+SENSOR=1,1,2\r\n")) {
             enqueue(mode == SENSOR_ERROR ? "\r{\"type\":0,\"name\":\"SENSOR\",\"code\":4}\n"
                                         : "\r{\"type\":0,\"name\":\"SENSOR\",\"code\":0}\n");
@@ -97,8 +178,24 @@ int i2c_bus_read_bytes(i2c_bus_device_handle_t dev, uint8_t mem, size_t n, uint8
 }
 /* The decoder is an external library. Stub its known fixture and failure
  * contracts; the transport, framing, JSON and image checks are real code. */
+static int real_base64_decode(unsigned char *dst, size_t cap, size_t *got,
+                              const unsigned char *src, size_t n) {
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    unsigned value = 0, bits = 0; size_t out = 0;
+    for (size_t i = 0; i < n && src[i] != '='; i++) {
+        const char *at = strchr(alphabet, src[i]);
+        if (!at || !src[i]) return -1;
+        value = value << 6 | (unsigned)(at - alphabet); bits += 6;
+        if (bits >= 8) { bits -= 8; if (out == cap) return -2; dst[out++] = (value >> bits) & 255; }
+    }
+    *got = out; return 0;
+}
 int mbedtls_base64_decode(unsigned char *dst, size_t cap, size_t *got,
                           const unsigned char *src, size_t n) {
+    if ((n == strlen(INFO_BASE64) && !memcmp(src, INFO_BASE64, n))
+        || (n == strlen(REAL_INFO_BASE64) && !memcmp(src, REAL_INFO_BASE64, n)))
+        return real_base64_decode(dst, cap, got, src, n);
     assert(n == 8 && !memcmp(src, mode == PADDED_JPEG ? "/9j/2QAA" : "/9j/2Q==", 8) && cap >= 6);
     if (mode == BAD_BASE64) return -1;
     now_ms += decode_delay_ms;
@@ -121,6 +218,103 @@ static bool capture(enum mode selected) {
     if (ok) { assert(!error && !strcmp(photo, "/9j/2Q==")); free(photo); }
     else assert(!photo && error);
     return ok;
+}
+static const char *detect_error;
+static cJSON *detect(enum mode selected) {
+    mode = selected; pending = cursor = 0; now_ms = 0; invoke_count = info_count = 0;
+    detect_error = (void *)1;
+    cJSON *result = grove_camera_detect(&detect_error);
+    assert(!atomic_load(&s_busy) && !s_rx.buf);
+    assert(result ? !detect_error : detect_error != NULL);
+    return result;
+}
+static bool near(double a, double b) { return a - b < 1e-9 && b - a < 1e-9; }
+static double field(const cJSON *o, const char *key) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    assert(cJSON_IsNumber(v)); return v->valuedouble;
+}
+static const char *text(const cJSON *o, const char *key) {
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, key));
+}
+static const cJSON *entry(const cJSON *o, const char *list, int i) {
+    const cJSON *item = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(o, list), i);
+    assert(cJSON_IsObject(item)); return item;
+}
+static void test_detect(void) {
+    int before = command_count, samples = sample_count;
+    cJSON *r = detect(HEALTHY);
+    assert(r && command_count - before == 4 && invoke_count == 1 && info_count == 1);
+    assert(sample_count == samples); /* results only: no photo is sampled */
+    assert(!strcmp(text(r, "model"), "Person Detection") && !strcmp(text(r, "units"), "fraction"));
+    assert(field(r, "count") == 2 && field(r, "inference_ms") == 42);
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(r, "objects")) == 2);
+    const cJSON *o = entry(r, "objects", 0);
+    assert(!strcmp(text(o, "label"), "person") && field(o, "score") == 87);
+    assert(near(field(o, "x"), 0.25) && near(field(o, "y"), 0.5));
+    assert(near(field(o, "w"), 0.21) && near(field(o, "h"), 0.42));
+    o = entry(r, "objects", 1);
+    assert(!strcmp(text(o, "label"), "class 7") && field(o, "score") == 100);
+    assert(near(field(o, "x"), 1) && near(field(o, "y"), 0.05) && near(field(o, "w"), 1));
+    assert(!cJSON_GetObjectItem(r, "points") && !cJSON_GetObjectItem(r, "classifications"));
+    cJSON_Delete(r);
+
+    r = detect(INFO_PLAIN);
+    assert(r && !strcmp(text(r, "model"), "Plain"));
+    assert(!strcmp(text(entry(r, "objects", 0), "label"), "dog"));
+    cJSON_Delete(r);
+    r = detect(INFO_ERROR); /* labels are optional */
+    assert(r && !cJSON_GetObjectItem(r, "model"));
+    assert(!strcmp(text(entry(r, "objects", 0), "label"), "class 0"));
+    cJSON_Delete(r);
+    r = detect(REAL_EMPTY); /* real Grove replies with no face in view */
+    assert(r && !strcmp(text(r, "model"), "Face Detection") && !strcmp(text(r, "units"), "fraction"));
+    assert(field(r, "count") == 0 && field(r, "inference_ms") == 20);
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(r, "objects")) == 0);
+    cJSON_Delete(r);
+    r = detect(REAL_FACE); /* real Grove event with a face in view */
+    assert(r && field(r, "count") == 1 && cJSON_GetArraySize(cJSON_GetObjectItem(r, "objects")) == 1);
+    o = entry(r, "objects", 0);
+    assert(!strcmp(text(o, "label"), "Face") && field(o, "score") == 80);
+    assert(near(field(o, "x"), 0.4) && near(field(o, "y"), 0.2));
+    assert(near(field(o, "w"), 0.29) && near(field(o, "h"), 0.38));
+    cJSON_Delete(r);
+    r = detect(INFO_SILENT);
+    assert(r && now_ms >= 4000 && now_ms < DETECT_MS && !cJSON_GetObjectItem(r, "model"));
+    cJSON_Delete(r);
+
+    r = detect(CLASSIFY);
+    assert(r && field(r, "count") == 0 && cJSON_GetArraySize(cJSON_GetObjectItem(r, "objects")) == 0);
+    o = entry(r, "classifications", 0);
+    assert(!strcmp(text(o, "label"), "cat") && field(o, "score") == 91 && !cJSON_GetObjectItem(o, "x"));
+    cJSON_Delete(r);
+    r = detect(POINTS);
+    o = entry(r, "points", 0);
+    assert(field(r, "count") == 1 && !strcmp(text(o, "label"), "person") && field(o, "score") == 80);
+    assert(near(field(o, "x"), 0.5) && near(field(o, "y"), 0.25));
+    cJSON_Delete(r);
+    r = detect(MANY_BOXES); /* the total is kept, the list is capped */
+    assert(r && field(r, "count") == 25);
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(r, "objects")) == DETECT_MAX_ITEMS);
+    cJSON_Delete(r);
+    r = detect(NO_RESOLUTION); /* no frame size: raw pixels, labelled as such */
+    o = entry(r, "objects", 0);
+    assert(!strcmp(text(r, "units"), "pixels") && field(o, "score") == 87);
+    assert(field(o, "x") == 48 && field(o, "y") == 96 && field(o, "w") == 40 && field(o, "h") == 80);
+    cJSON_Delete(r);
+
+    assert(!detect(NO_MODEL) && strstr(detect_error, "SenseCraft") && invoke_count == 1);
+    assert(!detect(INVOKE_EVENT_ERROR) && strstr(detect_error, "SenseCraft"));
+    assert(!detect(BAD_BOXES) && strstr(detect_error, "invalid detection"));
+    assert(!detect(NO_DATA) && strstr(detect_error, "invalid detection"));
+    assert(!detect(SENSOR_ERROR) && !strstr(detect_error, "SenseCraft") && invoke_count == 0);
+    assert(!detect(NACK) && strstr(detect_error, "unavailable"));
+    assert(!detect(NO_REPLY) && strstr(detect_error, "timed out") && now_ms < DETECT_MS);
+    assert(!detect(OVERSIZED_AVAILABLE));
+    r = detect(HEALTHY); assert(r); cJSON_Delete(r); /* recovery */
+    atomic_store(&s_busy, true);
+    const char *error;
+    assert(!grove_camera_detect(&error) && !strcmp(error, "camera busy"));
+    atomic_store(&s_busy, false);
 }
 int main(void) {
     create_fail = 1; assert(!capture(HEALTHY)); create_fail = 0;
@@ -150,6 +344,12 @@ int main(void) {
     assert(grove_camera_console_command("camera_test")); /* no duplicate task */
     mode = HEALTHY; created_task(NULL);
     assert(task_deleted == 1 && !atomic_load(&s_console_busy));
-    puts("PASS Grove: 3.3V pins, fragmented I2C, stale frames, NACK, deadlines, errors, JPEG validation, busy and recovery");
+    test_detect();
+    assert(grove_camera_console_command("camera_detect"));
+    assert(grove_camera_console_command("camera_test")); /* shares the one test slot */
+    mode = HEALTHY; pending = cursor = 0; created_task(NULL);
+    assert(task_deleted == 2 && !atomic_load(&s_console_busy));
+    puts("PASS Grove: 3.3V pins, fragmented I2C, stale frames, NACK, deadlines, errors, JPEG validation, "
+         "on-board detection, labels, busy and recovery");
     return 0;
 }

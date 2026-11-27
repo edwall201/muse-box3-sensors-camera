@@ -318,7 +318,7 @@ index f70c11d..3ac9190 100644
          bool "SenseCAP Indicator air sensors (sensors.read)"
          depends on HOMEHUB_LED_BACKEND_SENSECAP_ST7701
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index f3f7efb..02a5625 100644
+index f3f7efb..32918ce 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
 @@ -30,7 +30,7 @@
@@ -369,7 +369,35 @@ index f3f7efb..02a5625 100644
  typedef struct {
      noise_ctrl_session_generation_t session_generation;
      char request_id[64];
-@@ -1991,7 +2006,7 @@ static cJSON *on_ws_command(
+@@ -1684,6 +1699,27 @@ static void watcher_camera_capture_task(void *arg) {
+ }
+ #endif
+ 
++#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++static void grove_detect_task(void *arg) {
++    watcher_camera_task_args_t *args = arg;
++    const char *error = NULL;
++    cJSON *payload = grove_camera_detect(&error);
++    cJSON *result = cJSON_CreateObject();
++    cJSON_AddBoolToObject(result, "ok", payload != NULL);
++    if (payload) {
++        cJSON_AddItemToObject(result, "payload", payload);
++    } else {
++        cJSON *failure = cJSON_AddObjectToObject(result, "error");
++        cJSON_AddStringToObject(failure, "code", "camera_detect_failed");
++        cJSON_AddStringToObject(failure, "message", error ? error : "camera detection failed");
++    }
++    noise_ctrl_send_command_result(args->session_generation, args->request_id, result);
++    free(args);
++    stack_monitor_record(NULL);
++    vTaskDeleteWithCaps(NULL);
++}
++#endif
++
+ // ---- WebSocket command callbacks -------------------------------------------
+ 
+ typedef enum {
+@@ -1991,7 +2027,7 @@ static cJSON *on_ws_command(
          return result;
      }
  #endif
@@ -378,10 +406,26 @@ index f3f7efb..02a5625 100644
      if (strcmp(command, "camera.capture") == 0) {
          watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
          if (!args) return command_error("out_of_memory", "failed to allocate camera request");
-@@ -2007,11 +2022,22 @@ static cJSON *on_ws_command(
+@@ -2007,11 +2043,38 @@ static cJSON *on_ws_command(
          return async;
      }
  #endif
++#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++    if (strcmp(command, "camera.detect") == 0) {
++        watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
++        if (!args) return command_error("out_of_memory", "failed to allocate camera request");
++        args->session_generation = session_generation;
++        strncpy(args->request_id, request_id, sizeof(args->request_id) - 1);
++        if (xTaskCreateWithCaps(grove_detect_task, "camera_detect", 8192,
++                                args, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
++            free(args);
++            return command_error("out_of_memory", "failed to start camera detection");
++        }
++        cJSON *async = cJSON_CreateObject();
++        cJSON_AddBoolToObject(async, "_async", true);
++        return async;
++    }
++#endif
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
 +    if (strcmp(command, "device.guide") == 0) {
 +        cJSON *result = box3_device_guide_command();
@@ -401,7 +445,7 @@ index f3f7efb..02a5625 100644
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      if (strcmp(command, "sensors.read") == 0) {
          return sensecap_sensors_command();
-@@ -2858,6 +2884,15 @@ void app_run(void) {
+@@ -2858,6 +2921,15 @@ void app_run(void) {
  #if CONFIG_HOMEHUB_VOICE
      voice_init();
  #endif
@@ -505,7 +549,7 @@ index 7f0c67d..4b44c7c 100644
  #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
      sticky_power_hold();
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..000bbd6 100644
+index 47f0972..1691af1 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -16,6 +16,9 @@
@@ -579,21 +623,43 @@ index 47f0972..000bbd6 100644
  #else
                  "Capture one still 1280x960 JPEG frame from the device camera. "
  #endif
-@@ -1603,6 +1634,13 @@ static char *build_register_json(void) {
+@@ -1580,6 +1611,20 @@ static char *build_register_json(void) {
+     cJSON_AddNumberToObject(
+         cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+ #endif
++#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
++    add_command(commands, "camera.detect",
++                "Run the AI model flashed on the Grove Vision AI V2 once, on the camera, "
++                "and return only its results, no photo: model name, count, and objects "
++                "with label, score 0-100 and box centre x, y, width w and height h, in "
++                "the given units (fraction of the frame, or pixels). Fast; use it to "
++                "check whether, how many or where "
++                "the model's classes (often person) are present. It only knows those "
++                "classes; use camera.capture to describe the scene. Call it again for "
++                "every new check.",
++                nullptr, nullptr);
++    cJSON_AddNumberToObject(
++        cJSON_GetObjectItem(commands, "camera.detect"), "timeout_ms", 20000);
++#endif
+ 
+     if (ota_is_enabled()) {
+         cJSON *ota_required = cJSON_CreateObject();
+@@ -1603,6 +1648,14 @@ static char *build_register_json(void) {
  
      cJSON_AddItemToObject(params, "commands_v2", commands);
      cJSON_AddItemToObject(root, "params", params);
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
-+    ESP_LOGI(TAG, "BOX-3 registration: family=gadget model=%s guide=%d camera=%d sensors=%d",
++    ESP_LOGI(TAG, "BOX-3 registration: family=gadget model=%s guide=%d camera=%d detect=%d sensors=%d",
 +             BOX3_DEVICE_MODEL_ID,
 +             cJSON_GetObjectItem(commands, "device.guide") != nullptr,
 +             cJSON_GetObjectItem(commands, "camera.capture") != nullptr,
++             cJSON_GetObjectItem(commands, "camera.detect") != nullptr,
 +             cJSON_GetObjectItem(commands, "sensors.read") != nullptr);
 +#endif
  
      // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
      // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
-@@ -2044,6 +2082,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
+@@ -2044,6 +2097,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
      lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
  }
  
@@ -655,7 +721,7 @@ index 47f0972..000bbd6 100644
  static session_result_t run_session(stack_monitor_t *stack) {
      session_result_t result = SESSION_FAILED;
      uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
-@@ -2053,24 +2146,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
+@@ -2053,24 +2161,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
      pending_json_body control_tx;
      identity_fetch identity = {};
  

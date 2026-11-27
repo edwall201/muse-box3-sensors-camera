@@ -6,6 +6,7 @@ Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision A
 |---|---|
 | Temperature, relative humidity | `sensors.read`; refreshed every 5 seconds, each reading includes its age |
 | Photo capture | `camera.capture`; returns a 640 × 480 JPEG fetched from the Grove over I²C |
+| On-camera detection | `camera.detect`; runs the AI model flashed on the Grove and returns labels, scores and box positions, no photo |
 | Device guide | `device.guide`; hardware usage notes generated from the enabled features |
 | Realtime voice | The Muse SDK's built-in calls |
 | External button | GPIO41; press to start a call, press again to hang up |
@@ -70,7 +71,7 @@ python3 scripts/flash.py --port /dev/cu.usbmodemXXXX
 
 On Windows, use for example `--port COM7`. The script checks for the ESP32-S3's native USB device, then flashes with the layout produced by this build. A normal update over existing Muse firmware keeps NVS; when switching from other firmware, read the partition and pairing notes in the BOX-3 guide first.
 
-After flashing, pair the BOX-3 in Muse and set up Wi-Fi. The camera and sensors are reached through device commands: in a text chat, you can first ask Muse to read `device.guide`, then call `sensors.read` or `camera.capture`.
+After flashing, pair the BOX-3 in Muse and set up Wi-Fi. The camera and sensors are reached through device commands: in a text chat, you can first ask Muse to read `device.guide`, then call `sensors.read`, `camera.capture` or `camera.detect`.
 
 ## Verification
 
@@ -79,6 +80,8 @@ python3 scripts/check.py
 ```
 
 This runs 55 host tests covering the button, wake word, sensor, camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
+
+`camera.detect` needs a model flashed to the Grove with SenseCraft AI. Its Grove protocol handling was checked against a real Grove Vision AI V2 (firmware 2025.01.02, Face Detection model) over USB; the BOX-3 side is covered by host tests only so far and has not been run on hardware yet.
 
 Verified on hardware: live DHT11 readings, the BOX-3 fetching a 640 × 480 JPEG over I²C, the server accepting the command registration, and use from Muse text chat and voice. Realtime voice on the service side still depends on the account and the Muse version.
 
@@ -89,9 +92,10 @@ USB diagnostic commands:
 ```text
 >device_test
 >camera_test
+>camera_detect
 ```
 
-`device_test` reports the device identity and the current sensor cache; `camera_test` asynchronously returns one JPEG as Base64.
+`device_test` reports the device identity and the current sensor cache; `camera_test` asynchronously returns one JPEG as Base64; `camera_detect` runs the Grove's model once and prints its results.
 
 The Wi-Fi static TX buffer count is set to 4 to keep enough DMA memory for sending the command list. When checking logs, look for both `sent link.register` and `link.register acked`. A successful WebSocket connection alone does not confirm that the commands were delivered.
 

@@ -31,6 +31,9 @@
 #define GROVE_HZ 200000
 #define RX_MAX (192 * 1024)
 #define CAPTURE_MS 22000
+#define DETECT_MS 15000
+#define DETECT_MAX_ITEMS 20
+#define INFO_MAX (16 * 1024)
 
 static const char *TAG = "link.grove.camera";
 static i2c_bus_handle_t s_bus;
@@ -116,6 +119,13 @@ static bool number_is(const cJSON *json, const char *key, int expected)
     return cJSON_IsNumber(value) && value->valuedouble == expected;
 }
 
+/* Query replies may carry the '?' of their command ("INFO?"). */
+static bool name_is(const char *got, const char *name)
+{
+    size_t n = strlen(name);
+    return got && strncmp(got, name, n) == 0 && (!got[n] || (got[n] == '?' && !got[n + 1]));
+}
+
 static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **out)
 {
     *out = NULL;
@@ -124,7 +134,7 @@ static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **
         while ((raw = sscma_rx_next(&s_rx))) {
             cJSON *json = cJSON_Parse(raw);
             const char *got = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "name"));
-            if (got && strcmp(got, name) == 0 && number_is(json, "type", type)) {
+            if (name_is(got, name) && number_is(json, "type", type)) {
                 if (!number_is(json, "code", 0)) {
                     ESP_LOGW(TAG, "%s returned an error", name);
                     cJSON_Delete(json);
@@ -141,15 +151,21 @@ static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **
     return ESP_ERR_TIMEOUT;
 }
 
-static esp_err_t request(const char *at, const char *name, int64_t deadline)
+static esp_err_t request_reply(const char *at, const char *name, int64_t deadline, cJSON **reply)
 {
+    *reply = NULL;
     if (esp_timer_get_time() >= deadline) return ESP_ERR_TIMEOUT;
     esp_err_t err = command(at);
     if (err != ESP_OK) return err;
-    cJSON *reply = NULL;
     int64_t short_deadline = esp_timer_get_time() + 4000000;
-    err = wait_for(name, SSCMA_TYPE_RESPONSE,
-                   short_deadline < deadline ? short_deadline : deadline, &reply);
+    return wait_for(name, SSCMA_TYPE_RESPONSE,
+                    short_deadline < deadline ? short_deadline : deadline, reply);
+}
+
+static esp_err_t request(const char *at, const char *name, int64_t deadline)
+{
+    cJSON *reply = NULL;
+    esp_err_t err = request_reply(at, name, deadline, &reply);
     cJSON_Delete(reply);
     return err;
 }
@@ -235,6 +251,213 @@ bool grove_camera_capture(char **jpeg_base64, const char **error)
     return ok;
 }
 
+/* ---- On-board inference: AT+INVOKE runs the model flashed on the Grove. */
+
+/* SenseCraft AI stores the model description with AT+INFO, normally as
+ * Base64 JSON such as {"name": ..., "classes": [...]}; plain JSON and a
+ * quoted string are accepted too. Labels are optional: NULL on any failure. */
+static cJSON *model_info(int64_t deadline)
+{
+    cJSON *reply = NULL;
+    if (request_reply("AT+INFO?\r\n", "INFO", deadline, &reply) != ESP_OK) {
+        cJSON_Delete(reply);
+        return NULL;
+    }
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(reply, "data");
+    const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(data, "info"));
+    size_t len = text ? strlen(text) : 0;
+    if (len >= 2 && text[0] == '"' && text[len - 1] == '"') { text++; len -= 2; }
+    cJSON *info = len ? cJSON_ParseWithLength(text, len) : NULL;
+    if (!cJSON_IsObject(info) && len && len % 4 == 0 && len <= INFO_MAX) {
+        cJSON_Delete(info);
+        info = NULL;
+        size_t capacity = len / 4 * 3 + 1, decoded = 0;
+        unsigned char *plain = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (plain && mbedtls_base64_decode(plain, capacity - 1, &decoded,
+                                           (const unsigned char *)text, len) == 0) {
+            info = cJSON_ParseWithLength((const char *)plain, decoded);
+        }
+        free(plain);
+    }
+    cJSON_Delete(reply);
+    if (!cJSON_IsObject(info)) {
+        cJSON_Delete(info);
+        return NULL;
+    }
+    return info;
+}
+
+static bool numbers(const cJSON *array, int count, double *out)
+{
+    if (!cJSON_IsArray(array) || cJSON_GetArraySize(array) < count) return false;
+    for (int i = 0; i < count; i++) {
+        const cJSON *value = cJSON_GetArrayItem(array, i);
+        if (!cJSON_IsNumber(value)) return false;
+        out[i] = value->valuedouble;
+    }
+    return true;
+}
+
+/* Position as a fraction of the frame, rounded to two decimals. */
+static double fraction(double value, double size)
+{
+    double f = value / size;
+    f = f < 0 ? 0 : f > 1 ? 1 : f;
+    return (int)(f * 100 + 0.5) / 100.0;
+}
+
+/* A label, a 0-100 score and optional positions; NULL once `list` is full. */
+static cJSON *add_item(cJSON *list, const cJSON *classes, double score, double target)
+{
+    if (cJSON_GetArraySize(list) >= DETECT_MAX_ITEMS) return NULL;
+    cJSON *item = cJSON_CreateObject();
+    if (!item) return NULL;
+    int index = target >= 0 && target < 100000 ? (int)target : -1;
+    const char *label = cJSON_GetStringValue(cJSON_GetArrayItem(classes, index));
+    char fallback[24];
+    if (!label || !*label) {
+        snprintf(fallback, sizeof(fallback), "class %d", index);
+        label = fallback;
+    }
+    cJSON_AddStringToObject(item, "label", label);
+    cJSON_AddNumberToObject(item, "score", score < 0 ? 0 : score > 100 ? 100 : (int)score);
+    cJSON_AddItemToArray(list, item);
+    return item;
+}
+
+static void add_position(cJSON *item, const char *key, double value, const double *frame, int axis)
+{
+    if (!item) return;
+    if (frame) cJSON_AddNumberToObject(item, key, fraction(value, frame[axis]));
+    else cJSON_AddNumberToObject(item, key, value < 0 ? 0 : value > 65535 ? 65535 : (int)value);
+}
+
+/* SSCMA results: boxes [x, y, w, h, score, target] with x, y the box centre,
+ * keypoints [[box], [[x, y, score], ...]], points [x, y, score, target] and
+ * classes [score, target]. Positions are pixels of the model's frame; with
+ * its `resolution` [w, h] they become fractions, otherwise stay pixels. */
+static esp_err_t add_results(cJSON *payload, const cJSON *data, const cJSON *classes)
+{
+    if (!cJSON_IsObject(data)) return ESP_ERR_INVALID_RESPONSE;
+    double size[2];
+    const double *frame = numbers(cJSON_GetObjectItemCaseSensitive(data, "resolution"), 2, size)
+                          && size[0] > 0 && size[1] > 0 ? size : NULL;
+    const cJSON *boxes = cJSON_GetObjectItemCaseSensitive(data, "boxes");
+    const cJSON *keypoints = cJSON_GetObjectItemCaseSensitive(data, "keypoints");
+    const cJSON *points = cJSON_GetObjectItemCaseSensitive(data, "points");
+    const cJSON *scores = cJSON_GetObjectItemCaseSensitive(data, "classes");
+    cJSON *total = cJSON_AddNumberToObject(payload, "count", 0);
+    cJSON *units = cJSON_AddStringToObject(payload, "units", frame ? "fraction" : "pixels");
+    cJSON *objects = cJSON_AddArrayToObject(payload, "objects");
+    if (!total || !units || !objects) return ESP_ERR_NO_MEM;
+    int count = 0;
+    const cJSON *entry;
+    for (int pass = 0; pass < 2; pass++) {
+        const cJSON *list = pass ? keypoints : boxes;
+        cJSON_ArrayForEach(entry, list) {
+            double b[6];
+            if (!numbers(pass ? cJSON_GetArrayItem(entry, 0) : entry, 6, b)) {
+                return ESP_ERR_INVALID_RESPONSE;
+            }
+            count++;
+            cJSON *item = add_item(objects, classes, b[4], b[5]);
+            add_position(item, "x", b[0], frame, 0);
+            add_position(item, "y", b[1], frame, 1);
+            add_position(item, "w", b[2], frame, 0);
+            add_position(item, "h", b[3], frame, 1);
+        }
+    }
+    if (points) {
+        cJSON *list = cJSON_AddArrayToObject(payload, "points");
+        if (!list) return ESP_ERR_NO_MEM;
+        cJSON_ArrayForEach(entry, points) {
+            double p[4];
+            if (!numbers(entry, 4, p)) return ESP_ERR_INVALID_RESPONSE;
+            count++;
+            cJSON *item = add_item(list, classes, p[2], p[3]);
+            add_position(item, "x", p[0], frame, 0);
+            add_position(item, "y", p[1], frame, 1);
+        }
+    }
+    if (scores) {
+        cJSON *list = cJSON_AddArrayToObject(payload, "classifications");
+        if (!list) return ESP_ERR_NO_MEM;
+        cJSON_ArrayForEach(entry, scores) {
+            double c[2];
+            if (!numbers(entry, 2, c)) return ESP_ERR_INVALID_RESPONSE;
+            add_item(list, classes, c[0], c[1]);
+        }
+    }
+    cJSON_SetNumberValue(total, count);
+    double perf[3];
+    if (numbers(cJSON_GetObjectItemCaseSensitive(data, "perf"), 3, perf)
+        && perf[1] >= 0 && perf[1] < 1e6) {
+        cJSON_AddNumberToObject(payload, "inference_ms", (int)perf[1]);
+    }
+    return ESP_OK;
+}
+
+static esp_err_t detect_once(int64_t deadline, cJSON **out)
+{
+    *out = NULL;
+    sscma_rx_free(&s_rx);
+    esp_err_t err = request("AT+BREAK\r\n", "BREAK", deadline);
+    sscma_rx_free(&s_rx);
+    if (err == ESP_OK) err = request("AT+SENSOR=1,1,2\r\n", "SENSOR", deadline);
+    cJSON *info = err == ESP_OK ? model_info(deadline) : NULL;
+    cJSON *event = NULL, *payload = NULL;
+    /* One inference, results only: no image is transferred. */
+    if (err == ESP_OK) {
+        err = request("AT+INVOKE=1,0,1\r\n", "INVOKE", deadline);
+        if (err == ESP_OK) err = wait_for("INVOKE", SSCMA_TYPE_EVENT, deadline, &event);
+        if (err == ESP_FAIL) err = ESP_ERR_NOT_FOUND; /* rejected: no usable model */
+    }
+    if (err == ESP_OK) err = (payload = cJSON_CreateObject()) ? ESP_OK : ESP_ERR_NO_MEM;
+    if (err == ESP_OK) {
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(info, "name"));
+        if (name && *name) cJSON_AddStringToObject(payload, "model", name);
+        err = add_results(payload, cJSON_GetObjectItemCaseSensitive(event, "data"),
+                          cJSON_GetObjectItemCaseSensitive(info, "classes"));
+    }
+    if (err != ESP_OK) {
+        cJSON_Delete(payload);
+        payload = NULL;
+    }
+    cJSON_Delete(info);
+    cJSON_Delete(event);
+    sscma_rx_free(&s_rx);
+    *out = payload;
+    return err;
+}
+
+cJSON *grove_camera_detect(const char **error)
+{
+    if (!error) return NULL;
+    *error = NULL;
+    if (atomic_exchange(&s_busy, true)) {
+        *error = "camera busy";
+        return NULL;
+    }
+    int64_t started = esp_timer_get_time();
+    cJSON *payload = NULL;
+    esp_err_t err = prepare();
+    if (err == ESP_OK) err = detect_once(started + DETECT_MS * 1000LL, &payload);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "detection: %d result(s) in %lld ms",
+                 (int)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(payload, "count")),
+                 (esp_timer_get_time() - started) / 1000);
+    } else {
+        *error = err == ESP_ERR_TIMEOUT ? "Grove camera timed out; check its USB power and I2C wiring"
+                 : err == ESP_ERR_NO_MEM ? "camera memory allocation failed"
+                 : err == ESP_ERR_NOT_FOUND ? "Grove AI model did not run; flash a model to the Grove with SenseCraft AI"
+                 : err == ESP_ERR_INVALID_RESPONSE ? "Grove returned an invalid detection result"
+                                 : "Grove camera unavailable; check its USB power, SDA and SCL";
+        ESP_LOGW(TAG, "detection failed: %s (%s)", *error, esp_err_to_name(err));
+    }
+    atomic_store(&s_busy, false);
+    return payload;
+}
+
 static void console_test(void *arg)
 {
     (void)arg;
@@ -249,15 +472,32 @@ static void console_test(void *arg)
     vTaskDeleteWithCaps(NULL);
 }
 
+static void console_detect(void *arg)
+{
+    (void)arg;
+    const char *error = NULL;
+    cJSON *payload = grove_camera_detect(&error);
+    char *json = payload ? cJSON_PrintUnformatted(payload) : NULL;
+    if (json) printf("@camera_detect {\"ok\":true,\"payload\":%s}\n", json);
+    else printf("@camera_detect {\"ok\":false,\"error\":\"%s\"}\n", error ? error : "out of memory");
+    fflush(stdout);
+    free(json);
+    cJSON_Delete(payload);
+    atomic_store(&s_console_busy, false);
+    vTaskDeleteWithCaps(NULL);
+}
+
 bool grove_camera_console_command(const char *line)
 {
-    if (strcmp(line, "camera_test")) return false;
+    bool detect = !strcmp(line, "camera_detect");
+    if (!detect && strcmp(line, "camera_test")) return false;
+    const char *tag = detect ? "@camera_detect" : "@camera";
     if (atomic_exchange(&s_console_busy, true)) {
-        printf("@camera {\"ok\":false,\"error\":\"camera test busy\"}\n");
-    } else if (xTaskCreateWithCaps(console_test, "grove_test", 8192, NULL, 4, NULL,
-                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        printf("%s {\"ok\":false,\"error\":\"camera test busy\"}\n", tag);
+    } else if (xTaskCreateWithCaps(detect ? console_detect : console_test, "grove_test", 8192,
+                                  NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         atomic_store(&s_console_busy, false);
-        printf("@camera {\"ok\":false,\"error\":\"could not start camera test\"}\n");
+        printf("%s {\"ok\":false,\"error\":\"could not start camera test\"}\n", tag);
     }
     return true;
 }

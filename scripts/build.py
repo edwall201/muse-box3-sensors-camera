@@ -7,6 +7,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 from prepare import ROOT, UPSTREAM, prepare
 
@@ -19,14 +21,31 @@ def private_write(path, text):
     path.chmod(0o600)
 
 
+def idf_command():
+    """idf.py as a command list, or None when ESP-IDF is not activated.
+
+    On Windows, shutil.which finds ESP-IDF's idf.py.exe launcher, which
+    returned success without building when run from this script. Run IDF's
+    idf.py with the Python of the activated ESP-IDF environment instead.
+    """
+    if os.name == "nt" and os.environ.get("IDF_PATH"):
+        script = Path(os.environ["IDF_PATH"]) / "tools" / "idf.py"
+        env = os.environ.get("IDF_PYTHON_ENV_PATH")
+        python = Path(env) / "Scripts" / "python.exe" if env else None
+        if script.is_file():
+            return [str(python) if python and python.is_file() else sys.executable, str(script)]
+    found = shutil.which("idf.py")
+    return [found] if found else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compile-only", action="store_true", help="skip the SDK token prompt")
     args = parser.parse_args()
-    idf = shutil.which("idf.py")
+    idf = idf_command()
     if not idf:
         raise SystemExit("Activate ESP-IDF " + UPSTREAM["esp_idf"] + " first.")
-    version = subprocess.check_output([idf, "--version"], text=True).strip()
+    version = subprocess.check_output([*idf, "--version"], text=True).strip()
     if not re.search(r"\bv6\.0\.3(?:\b|[-+])", version):
         raise SystemExit("Expected ESP-IDF v6.0.3; found " + version)
 
@@ -57,7 +76,7 @@ def main():
                                 "-wakeword"]]
     if token_file.exists():
         defaults.append(token_file)
-    subprocess.run([idf, "-B", str(build), "-DIDF_TARGET=esp32s3",
+    subprocess.run([*idf, "-B", str(build), "-DIDF_TARGET=esp32s3",
                     "-DSDKCONFIG=" + str(build / "sdkconfig"),
                     "-DSDKCONFIG_DEFAULTS=" + ";".join(map(str, defaults)), "build"],
                    cwd=sdk, check=True)

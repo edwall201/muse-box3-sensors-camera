@@ -24,8 +24,8 @@ static const char s_guide[] =
     "A new voice call does not make an earlier photo current. "
     "If capture fails, report the failure; never substitute a previous photo. "
     "camera.detect runs the Grove's own AI model instead and returns only labels, "
-    "0-100 scores and box positions, no photo; it is quick for whether or how many "
-    "people or other model classes are present. "
+    "0-100 scores and box positions, no photo; use it first, as it is faster, to check "
+    "whether anyone is there or how many people or other model classes are present. "
     "The camera uses its own USB power and I2C on GPIO39 (SDA) and GPIO21 (SCL). "
     "There is no continuous camera stream. A missing camera returns an error.\n\n"
 #endif

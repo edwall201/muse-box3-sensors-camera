@@ -33,12 +33,15 @@ typedef struct {
 #define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_INVALID_RESPONSE 0x108
 #define ESP_ERR_TIMEOUT 0x107
+#define ESP_ERR_NOT_ALLOWED 0x10C
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1
 #define pdMS_TO_TICKS(ms) (ms)
-#define ESP_LOGI(tag, ...) ((void)(tag))
-#define ESP_LOGW(tag, ...) ((void)(tag))
+/* Arguments sit in an unevaluated sizeof, so log-only values still count as used. */
+int fake_log(const char *, ...);
+#define ESP_LOGI(tag, ...) ((void)(tag), (void)sizeof(fake_log(__VA_ARGS__)))
+#define ESP_LOGW(tag, ...) ((void)(tag), (void)sizeof(fake_log(__VA_ARGS__)))
 void vTaskDelay(unsigned);
 void vTaskDeleteWithCaps(void *);
 int xTaskCreateWithCaps(void (*)(void *), const char *, unsigned, void *, int, void *, unsigned);

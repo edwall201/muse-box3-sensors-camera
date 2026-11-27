@@ -34,6 +34,8 @@
 #define DETECT_MS 15000
 #define DETECT_MAX_ITEMS 20
 #define INFO_MAX (16 * 1024)
+#define STEP_MS 4000        /* one AT reply, or one INVOKE event */
+#define RETRY_MIN_MS 3000   /* time a second detection attempt needs */
 
 static const char *TAG = "link.grove.camera";
 static i2c_bus_handle_t s_bus;
@@ -126,9 +128,12 @@ static bool name_is(const char *got, const char *name)
     return got && strncmp(got, name, n) == 0 && (!got[n] || (got[n] == '?' && !got[n + 1]));
 }
 
+/* A non-zero "code" means the Grove rejected the command: ESP_ERR_NOT_ALLOWED,
+ * kept apart from I2C errors (ESP_FAIL and others) so they are not confused. */
 static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **out)
 {
     *out = NULL;
+    const char *kind = type == SSCMA_TYPE_EVENT ? "event" : "reply";
     while (esp_timer_get_time() < deadline) {
         char *raw;
         while ((raw = sscma_rx_next(&s_rx))) {
@@ -136,9 +141,10 @@ static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **
             const char *got = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "name"));
             if (name_is(got, name) && number_is(json, "type", type)) {
                 if (!number_is(json, "code", 0)) {
-                    ESP_LOGW(TAG, "%s returned an error", name);
+                    ESP_LOGW(TAG, "%s %s returned code %g", name, kind,
+                             cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(json, "code")));
                     cJSON_Delete(json);
-                    return ESP_FAIL;
+                    return ESP_ERR_NOT_ALLOWED;
                 }
                 *out = json;
                 return ESP_OK;
@@ -146,9 +152,19 @@ static esp_err_t wait_for(const char *name, int type, int64_t deadline, cJSON **
             cJSON_Delete(json);
         }
         esp_err_t err = receive();
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "I2C read failed waiting for the %s %s (%s)", name, kind, esp_err_to_name(err));
+            return err;
+        }
     }
+    ESP_LOGW(TAG, "no %s %s in time", name, kind);
     return ESP_ERR_TIMEOUT;
+}
+
+static int64_t step_deadline(int64_t deadline)
+{
+    int64_t step = esp_timer_get_time() + STEP_MS * 1000LL;
+    return step < deadline ? step : deadline;
 }
 
 static esp_err_t request_reply(const char *at, const char *name, int64_t deadline, cJSON **reply)
@@ -156,10 +172,11 @@ static esp_err_t request_reply(const char *at, const char *name, int64_t deadlin
     *reply = NULL;
     if (esp_timer_get_time() >= deadline) return ESP_ERR_TIMEOUT;
     esp_err_t err = command(at);
-    if (err != ESP_OK) return err;
-    int64_t short_deadline = esp_timer_get_time() + 4000000;
-    return wait_for(name, SSCMA_TYPE_RESPONSE,
-                    short_deadline < deadline ? short_deadline : deadline, reply);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "I2C write failed sending %s (%s)", name, esp_err_to_name(err));
+        return err;
+    }
+    return wait_for(name, SSCMA_TYPE_RESPONSE, step_deadline(deadline), reply);
 }
 
 static esp_err_t request(const char *at, const char *name, int64_t deadline)
@@ -409,8 +426,8 @@ static esp_err_t detect_once(int64_t deadline, cJSON **out)
     /* One inference, results only: no image is transferred. */
     if (err == ESP_OK) {
         err = request("AT+INVOKE=1,0,1\r\n", "INVOKE", deadline);
-        if (err == ESP_OK) err = wait_for("INVOKE", SSCMA_TYPE_EVENT, deadline, &event);
-        if (err == ESP_FAIL) err = ESP_ERR_NOT_FOUND; /* rejected: no usable model */
+        if (err == ESP_OK) err = wait_for("INVOKE", SSCMA_TYPE_EVENT, step_deadline(deadline), &event);
+        if (err == ESP_ERR_NOT_ALLOWED) err = ESP_ERR_NOT_FOUND; /* rejected: no usable model */
     }
     if (err == ESP_OK) err = (payload = cJSON_CreateObject()) ? ESP_OK : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
@@ -439,13 +456,26 @@ cJSON *grove_camera_detect(const char **error)
         return NULL;
     }
     int64_t started = esp_timer_get_time();
+    int64_t deadline = started + DETECT_MS * 1000LL;
     cJSON *payload = NULL;
+    bool retried = false;
     esp_err_t err = prepare();
-    if (err == ESP_OK) err = detect_once(started + DETECT_MS * 1000LL, &payload);
     if (err == ESP_OK) {
-        ESP_LOGI(TAG, "detection: %d result(s) in %lld ms",
+        err = detect_once(deadline, &payload);
+        /* On the BOX-3 about one run in ten lost a reply or hit an I2C error,
+         * while the same commands over the Grove's USB never failed. Each
+         * attempt starts with BREAK, so one more within the deadline is safe. */
+        if ((err == ESP_ERR_TIMEOUT || err == ESP_FAIL || err == ESP_ERR_INVALID_RESPONSE)
+            && deadline - esp_timer_get_time() >= RETRY_MIN_MS * 1000LL) {
+            ESP_LOGW(TAG, "detection attempt failed (%s); retrying once", esp_err_to_name(err));
+            retried = true;
+            err = detect_once(deadline, &payload);
+        }
+    }
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "detection: %d result(s) in %lld ms%s",
                  (int)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(payload, "count")),
-                 (esp_timer_get_time() - started) / 1000);
+                 (esp_timer_get_time() - started) / 1000, retried ? " after a retry" : "");
     } else {
         *error = err == ESP_ERR_TIMEOUT ? "Grove camera timed out; check its USB power and I2C wiring"
                  : err == ESP_ERR_NO_MEM ? "camera memory allocation failed"

@@ -145,7 +145,12 @@ and the model name come from the description SenseCraft stores with
 `AT+INFO`; without it, labels fall back to `class N`. When no usable model is
 flashed, the Grove rejects `AT+INVOKE` and the command returns an error
 asking for one. Detection shares the capture's busy flag, has a 15-second
-deadline and does not transfer an image.
+deadline and does not transfer an image. Each reply, and the result event,
+must arrive within 4 seconds. On the BOX-3 about one run in ten lost a reply
+or hit an I2C error, while the same commands over the Grove's USB port never
+failed, so after a lost reply or an I2C error the whole sequence runs once
+more within the deadline. A rejection from the Grove is not retried, and an
+I2C error is never reported as a missing model.
 
 BOX-3 builds describe themselves with the upstream gadget contract:
 `device_family: gadget`, `model_id: muse-gadget-espressif-box-3`, and a

@@ -549,7 +549,7 @@ index 7f0c67d..4b44c7c 100644
  #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
      sticky_power_hold();
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..1691af1 100644
+index 47f0972..1969ca1 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -16,6 +16,9 @@
@@ -606,7 +606,7 @@ index 47f0972..1691af1 100644
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      add_command(commands, "sensors.read",
                  "Read the air sensors: CO2 in ppm, the tVOC index (1-500, 100 "
-@@ -1568,10 +1594,15 @@ static char *build_register_json(void) {
+@@ -1568,10 +1594,17 @@ static char *build_register_json(void) {
                  nullptr, nullptr);
  #endif
  
@@ -617,13 +617,15 @@ index 47f0972..1691af1 100644
                  "Capture one still JPEG frame from the SenseCAP Watcher camera. "
 +#elif CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
 +                "Capture one still 640x480 JPEG photo from the external Grove Vision AI V2 camera. "
-+                "For every request about the current scene, invoke this command again, "
++                "To check only whether anyone is there or how many people are present, "
++                "use camera.detect instead; it is faster. "
++                "For every request to see or describe the current scene, invoke this command again, "
 +                "including after a new voice call starts. Wait for the new image result. "
 +                "If capture fails, report the failure; never describe a previous photo as current. "
  #else
                  "Capture one still 1280x960 JPEG frame from the device camera. "
  #endif
-@@ -1580,6 +1611,20 @@ static char *build_register_json(void) {
+@@ -1580,6 +1613,21 @@ static char *build_register_json(void) {
      cJSON_AddNumberToObject(
          cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
  #endif
@@ -632,9 +634,10 @@ index 47f0972..1691af1 100644
 +                "Run the AI model flashed on the Grove Vision AI V2 once, on the camera, "
 +                "and return only its results, no photo: model name, count, and objects "
 +                "with label, score 0-100 and box centre x, y, width w and height h, in "
-+                "the given units (fraction of the frame, or pixels). Fast; use it to "
-+                "check whether, how many or where "
-+                "the model's classes (often person) are present. It only knows those "
++                "the given units (fraction of the frame, or pixels). Fast, under a second. "
++                "Use it first when asked whether anyone is there, how many people there "
++                "are or where they are; the model's classes are often person or face. "
++                "It only knows those "
 +                "classes; use camera.capture to describe the scene. Call it again for "
 +                "every new check.",
 +                nullptr, nullptr);
@@ -644,7 +647,7 @@ index 47f0972..1691af1 100644
  
      if (ota_is_enabled()) {
          cJSON *ota_required = cJSON_CreateObject();
-@@ -1603,6 +1648,14 @@ static char *build_register_json(void) {
+@@ -1603,6 +1651,14 @@ static char *build_register_json(void) {
  
      cJSON_AddItemToObject(params, "commands_v2", commands);
      cJSON_AddItemToObject(root, "params", params);
@@ -659,7 +662,7 @@ index 47f0972..1691af1 100644
  
      // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
      // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
-@@ -2044,6 +2097,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
+@@ -2044,6 +2100,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
      lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
  }
  
@@ -721,7 +724,7 @@ index 47f0972..1691af1 100644
  static session_result_t run_session(stack_monitor_t *stack) {
      session_result_t result = SESSION_FAILED;
      uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
-@@ -2053,24 +2161,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
+@@ -2053,24 +2164,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
      pending_json_body control_tx;
      identity_fetch identity = {};
  

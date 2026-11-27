@@ -8,7 +8,9 @@ enum mode { HEALTHY, NACK, NO_REPLY, SENSOR_ERROR, SAMPLE_ERROR, BAD_IMAGE,
             /* AT+INVOKE detection */
             INFO_PLAIN, INFO_ERROR, INFO_SILENT, NO_MODEL, INVOKE_EVENT_ERROR,
             BAD_BOXES, NO_DATA, CLASSIFY, MANY_BOXES, NO_RESOLUTION, POINTS,
-            REAL_EMPTY, REAL_FACE };
+            REAL_EMPTY, REAL_FACE,
+            /* I2C faults seen on the BOX-3 */
+            LOST_REPLY_ONCE, LOST_EVENT_ONCE, INVOKE_NACK };
 /* {"name":"Person Detection","classes":["person","cat"]}, as SenseCraft stores it. */
 #define INFO_BASE64 "eyJuYW1lIjoiUGVyc29uIERldGVjdGlvbiIsImNsYXNzZXMiOlsicGVyc29uIiwiY2F0Il19"
 /* Captured from a Grove Vision AI V2 (firmware 2025.01.02, SenseCraft
@@ -29,7 +31,7 @@ static enum mode mode;
 static char queue[8192];
 static size_t pending, cursor, requested;
 static int last_operation, create_fail, device_fail, task_fail, task_deleted;
-static int command_count, sample_count;
+static int command_count, sample_count, nack_writes;
 static int capture_samples, decode_delay_ms;
 static int64_t now_ms;
 static void (*created_task)(void *);
@@ -66,6 +68,9 @@ static void enqueue(const char *text) {
 int i2c_bus_write_bytes(i2c_bus_device_handle_t dev, uint8_t mem, size_t n, const uint8_t *p) {
     assert(dev == (void *)2 && mem == NULL_I2C_MEM_ADDR && n >= 6 && p[0] == 0x10);
     if (mode == NACK) return ESP_FAIL;
+    if (nack_writes > 0) { nack_writes--; return ESP_FAIL; }
+    /* After INVOKE, every read NACKs: an I2C fault, not a missing model. */
+    if (mode == INVOKE_NACK && invoke_count && p[1] != SSCMA_CMD_WRITE) return ESP_FAIL;
     size_t size = (size_t)p[2] << 8 | p[3];
     last_operation = p[1]; requested = size;
     if (p[1] == SSCMA_CMD_WRITE) {
@@ -116,7 +121,9 @@ int i2c_bus_write_bytes(i2c_bus_device_handle_t dev, uint8_t mem, size_t n, cons
                             "\"resolution\": [640, 480]}}\n");
                 return ESP_OK;
             }
+            if (mode == LOST_REPLY_ONCE && invoke_count == 1) return ESP_OK; /* reply lost */
             enqueue("\r{\"type\":0,\"name\":\"INVOKE\",\"code\":0,\"data\":{\"model\":{\"id\":1}}}\n");
+            if (mode == LOST_EVENT_ONCE && invoke_count == 1) return ESP_OK; /* event lost */
             if (mode == INVOKE_EVENT_ERROR) enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":1}\n");
             else if (mode == NO_DATA) enqueue("\r{\"type\":1,\"name\":\"INVOKE\",\"code\":0}\n");
             else if (mode == BAD_BOXES)
@@ -311,6 +318,24 @@ static void test_detect(void) {
     assert(!detect(NO_REPLY) && strstr(detect_error, "timed out") && now_ms < DETECT_MS);
     assert(!detect(OVERSIZED_AVAILABLE));
     r = detect(HEALTHY); assert(r); cJSON_Delete(r); /* recovery */
+
+    /* One retry, within the same deadline, for the faults seen on the BOX-3. */
+    r = detect(LOST_REPLY_ONCE);
+    assert(r && invoke_count == 2 && info_count == 2 && now_ms >= STEP_MS && now_ms < DETECT_MS);
+    assert(!strcmp(text(entry(r, "objects", 0), "label"), "person"));
+    cJSON_Delete(r);
+    r = detect(LOST_EVENT_ONCE); /* the event wait is bounded too, not the whole deadline */
+    assert(r && invoke_count == 2 && now_ms >= STEP_MS && now_ms < 2 * STEP_MS);
+    cJSON_Delete(r);
+    nack_writes = 1;
+    before = command_count;
+    r = detect(HEALTHY);
+    assert(r && !nack_writes && command_count - before == 4 && invoke_count == 1);
+    cJSON_Delete(r);
+    assert(!detect(INVOKE_NACK) && strstr(detect_error, "unavailable") && invoke_count == 1);
+    assert(!detect(NO_MODEL) && invoke_count == 1); /* a rejection is not retried */
+    assert(!detect(NO_REPLY) && strstr(detect_error, "timed out") && now_ms >= 2 * STEP_MS);
+    assert(now_ms < DETECT_MS);
     atomic_store(&s_busy, true);
     const char *error;
     assert(!grove_camera_detect(&error) && !strcmp(error, "camera busy"));

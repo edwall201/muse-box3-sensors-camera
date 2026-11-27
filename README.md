@@ -81,7 +81,7 @@ python3 scripts/check.py
 
 This runs 55 host tests covering the button, wake word, sensor, camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
 
-`camera.detect` needs a model flashed to the Grove with SenseCraft AI. Its Grove protocol handling was checked against a real Grove Vision AI V2 (firmware 2025.01.02, Face Detection model) over USB; the BOX-3 side is covered by host tests only so far and has not been run on hardware yet.
+`camera.detect` needs a model flashed to the Grove with SenseCraft AI. It was tested on hardware with a Grove Vision AI V2 (firmware 2025.01.02, Face Detection model): from the BOX-3 USB console, where a run takes about 0.35 s, from Muse text chat, and in a Muse voice call, where asking whether anyone is in front of the camera used `camera.detect`. Before the retry was added, about one run in ten failed on an I2C timeout; the next 20 runs all succeeded.
 
 Verified on hardware: live DHT11 readings, the BOX-3 fetching a 640 × 480 JPEG over I²C, the server accepting the command registration, and use from Muse text chat and voice. Realtime voice on the service side still depends on the account and the Muse version.
 

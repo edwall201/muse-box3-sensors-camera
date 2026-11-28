@@ -14,8 +14,12 @@
  * (at most once per cooldown; never for the first arrival after start-up). */
 void presence_start(void);
 
-/* presence.read: {"ok": true, "payload": {"camera", "present", "arrived_s",
- * "last_seen_s", "last_left_s"}}; times are seconds ago, null when unknown. */
+/* The current state: {"camera", "present", "arrived_s", "last_seen_s",
+ * "last_left_s", "events": [{"event": "arrived"|"left", "s"}]}, newest event
+ * first, up to 10; times are seconds ago, null when unknown. */
+cJSON *presence_status(void);
+
+/* presence.read: {"ok": true, "payload": presence_status()}. */
 cJSON *presence_command(void);
 
 /* ">presence" on the USB console prints "@presence {...}" with the same payload. */

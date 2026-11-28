@@ -259,6 +259,15 @@ server and photo setting are NVS keys (`notify_topic`, `notify_server`,
 `>notify` prints `@notify` with the settings, the topic shortened to its
 first three characters, and the last result.
 
+With `CONFIG_HOMEHUB_BOX3_WEB`, `esp_http_server` serves three routes on
+port 80, all behind HTTP Basic authentication (user `box3`, the NVS key
+`web_password`): `/` is the page, `/status` returns
+`{"presence": presence_status(), "sensors": ...}`, and `/photo.jpg` takes a
+photo with `grove_camera_capture()` and returns the JPEG, or 503 with the
+camera's error; one photo runs at a time. The server task's 8 KB stack is
+in PSRAM, and it keeps at most 3 client sockets (LRU purge on) within
+`CONFIG_LWIP_MAX_SOCKETS=10`. Nothing listens until a password is set.
+
 References: [Grove circuit diagram](https://files.seeedstudio.com/wiki/grove-vision-ai-v2/Grove_Vision_AI_Module_V2_Circuit_Diagram.pdf),
 [Seeed SSCMA I2C implementation](https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA/blob/main/src/Seeed_Arduino_SSCMA.cpp),
 [SSCMA-Micro AT protocol](https://github.com/Seeed-Studio/SSCMA-Micro/blob/main/docs/protocol/at-protocol-en_US.md).

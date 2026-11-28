@@ -49,6 +49,10 @@ typedef enum { CAMERA_STARTING, CAMERA_OK, CAMERA_NOT_ANSWERING, CAMERA_PAUSED }
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static presence_state_t s_state = { .seen_ms = -1, .arrived_ms = -1, .left_ms = -1, .quiet_from_ms = -1 };
 static camera_status_t s_camera;
+/* The latest arrivals and departures, oldest overwritten first. */
+#define EVENTS_MAX 10
+static struct { bool arrived; int64_t at_ms; } s_events[EVENTS_MAX];
+static int s_event_count, s_event_next;
 static int s_failures;
 static bool s_paused;
 static bool s_first_arrival = true;
@@ -170,6 +174,12 @@ static int presence_poll(void)
     s_camera = CAMERA_OK;
     taskENTER_CRITICAL(&s_lock);
     presence_event_t event = presence_update(&s_state, score >= MIN_SCORE, now_ms);
+    if (event != PRESENCE_NONE) {
+        s_events[s_event_next].arrived = event == PRESENCE_ARRIVED;
+        s_events[s_event_next].at_ms = now_ms;
+        s_event_next = (s_event_next + 1) % EVENTS_MAX;
+        if (s_event_count < EVENTS_MAX) s_event_count++;
+    }
     taskEXIT_CRITICAL(&s_lock);
     if (event == PRESENCE_ARRIVED) {
         ESP_LOGI(TAG, "arrival seen with score %d (threshold %d)", score, MIN_SCORE);
@@ -204,12 +214,19 @@ static void add_seconds_ago(cJSON *payload, const char *key, int64_t at_ms, int6
     else cJSON_AddNumberToObject(payload, key, (double)((now_ms - at_ms) / 1000));
 }
 
-static cJSON *presence_payload(void)
+cJSON *presence_status(void)
 {
     int64_t now_ms = esp_timer_get_time() / 1000;
     taskENTER_CRITICAL(&s_lock);
     presence_state_t state = s_state;
     camera_status_t camera = s_camera;
+    int count = s_event_count, next = s_event_next;
+    struct { bool arrived; int64_t at_ms; } events[EVENTS_MAX];
+    for (int i = 0; i < count; i++) {
+        int at = (next - 1 - i + EVENTS_MAX) % EVENTS_MAX;   /* newest first */
+        events[i].arrived = s_events[at].arrived;
+        events[i].at_ms = s_events[at].at_ms;
+    }
     taskEXIT_CRITICAL(&s_lock);
     cJSON *payload = cJSON_CreateObject();
     if (!payload) return NULL;
@@ -220,12 +237,20 @@ static cJSON *presence_payload(void)
     add_seconds_ago(payload, "arrived_s", state.present ? state.arrived_ms : -1, now_ms);
     add_seconds_ago(payload, "last_seen_s", state.seen_ms, now_ms);
     add_seconds_ago(payload, "last_left_s", state.left_ms, now_ms);
+    cJSON *list = cJSON_AddArrayToObject(payload, "events");
+    for (int i = 0; list && i < count; i++) {
+        cJSON *item = cJSON_CreateObject();
+        if (!item) break;
+        cJSON_AddStringToObject(item, "event", events[i].arrived ? "arrived" : "left");
+        add_seconds_ago(item, "s", events[i].at_ms, now_ms);
+        cJSON_AddItemToArray(list, item);
+    }
     return payload;
 }
 
 cJSON *presence_command(void)
 {
-    cJSON *payload = presence_payload();
+    cJSON *payload = presence_status();
     cJSON *result = payload ? cJSON_CreateObject() : NULL;
     if (!result) {
         cJSON_Delete(payload);
@@ -239,7 +264,7 @@ cJSON *presence_command(void)
 bool presence_console_command(const char *line)
 {
     if (strcmp(line, "presence") != 0) return false;
-    cJSON *payload = presence_payload();
+    cJSON *payload = presence_status();
     char *text = payload ? cJSON_PrintUnformatted(payload) : NULL;
     printf("@presence %s\n", text ? text : "{\"error\":\"out of memory\"}");
     free(text);

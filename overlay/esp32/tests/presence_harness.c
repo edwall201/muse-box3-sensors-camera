@@ -173,6 +173,17 @@ int main(void) {
     assert(poll(false) == POLL_MS && s_failures == 0);
     assert(!strcmp(camera_text(), "ok"));
 
+    /* The recent events: newest first, at most 10, the last one a departure. */
+    payload = read_payload();
+    cJSON *events = cJSON_GetObjectItem(payload, "events");
+    int listed = cJSON_GetArraySize(events);
+    assert(listed >= 6 && listed <= 10);
+    assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(events, 0), "event")), "left"));
+    for (int i = 1; i < listed; i++) {
+        assert(number(cJSON_GetArrayItem(events, i), "s") >= number(cJSON_GetArrayItem(events, i - 1), "s"));
+    }
+    cJSON_Delete(payload);
+
     /* Every arrival but the start-up one pushes, whatever the greeting did. */
     assert(pushes == (NOTIFY ? arrivals - 1 : 0));
     assert(!presence_console_command("presence_x"));

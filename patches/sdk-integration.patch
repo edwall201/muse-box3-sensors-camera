@@ -167,10 +167,10 @@ index 3765547..640bfce 100644
  }
  
 diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
-index 7818684..d01604e 100644
+index 7818684..74d47ce 100644
 --- a/esp32/main/CMakeLists.txt
 +++ b/esp32/main/CMakeLists.txt
-@@ -49,6 +49,10 @@ set(GADGET_SRCS
+@@ -49,11 +49,16 @@ set(GADGET_SRCS
  )
  
  set(GADGET_REQUIRES
@@ -181,7 +181,13 @@ index 7818684..d01604e 100644
      nvs_flash
      esp_wifi
      esp_event
-@@ -119,6 +123,28 @@ endif()
+     esp_netif
+     esp_http_client
++    esp_http_server
+     esp_https_ota
+     app_update
+     esp_app_format
+@@ -119,6 +124,31 @@ endif()
  if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
      list(APPEND GADGET_SRCS "sensecap_sensors.c")
  endif()
@@ -197,6 +203,9 @@ index 7818684..d01604e 100644
 +if(CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY)
 +    list(APPEND GADGET_SRCS "notify.c")
 +endif()
++if(CONFIG_HOMEHUB_BOX3_WEB)
++    list(APPEND GADGET_SRCS "web_console.c")
++endif()
 +if(CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3)
 +    list(APPEND GADGET_SRCS "box3_device.c")
 +    if(CONFIG_HOMEHUB_BOX3_WAKE_WORD)
@@ -210,7 +219,7 @@ index 7818684..d01604e 100644
  if(CONFIG_HOMEHUB_RETERMINAL_SHT4X)
      list(APPEND GADGET_SRCS "reterminal_sht4x.c")
  endif()
-@@ -146,6 +172,10 @@ idf_component_register(
+@@ -146,6 +176,10 @@ idf_component_register(
      REQUIRES ${GADGET_REQUIRES}
  )
  
@@ -222,7 +231,7 @@ index 7818684..d01604e 100644
  # driver calls them across archives, so the linker can redirect them).
  if(CONFIG_HOMEHUB_FAST_GCM)
 diff --git a/esp32/main/Kconfig.projbuild b/esp32/main/Kconfig.projbuild
-index f70c11d..1742771 100644
+index f70c11d..0d2b0ea 100644
 --- a/esp32/main/Kconfig.projbuild
 +++ b/esp32/main/Kconfig.projbuild
 @@ -225,6 +225,25 @@ menu "ESP32 Device SDK"
@@ -251,7 +260,7 @@ index f70c11d..1742771 100644
      config HOMEHUB_FAST_GCM
          bool "Faster AES-GCM GHASH (chips without a GCM engine)"
          depends on MBEDTLS_HARDWARE_AES && !MBEDTLS_HARDWARE_GCM
-@@ -538,6 +557,120 @@ menu "ESP32 Device SDK"
+@@ -538,6 +557,131 @@ menu "ESP32 Device SDK"
              switch is on, the button keeps its setup role (tap to confirm
              pairing, hold to reset).
  
@@ -348,6 +357,17 @@ index f70c11d..1742771 100644
 +        range 0 86400
 +        default 1800
 +
++    config HOMEHUB_BOX3_WEB
++        bool "Web page on the home network for photos and presence"
++        depends on HOMEHUB_BOX3_PRESENCE
++        default n
++        help
++            Serve a page at http://<BOX-3 address>/ with a photo on demand,
++            a near-live view, presence with recent arrivals and departures,
++            and the sensor readings. It needs a password, set on the USB
++            console with >web_password=<password> and kept in NVS; user is
++            box3. Plain HTTP: use it only on a network you trust.
++
 +    config HOMEHUB_BOX3_PRESENCE_NOTIFY
 +        bool "Phone push through ntfy when someone arrives"
 +        depends on HOMEHUB_BOX3_PRESENCE
@@ -373,7 +393,7 @@ index f70c11d..1742771 100644
          bool "SenseCAP Indicator air sensors (sensors.read)"
          depends on HOMEHUB_LED_BACKEND_SENSECAP_ST7701
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index f3f7efb..1025679 100644
+index f3f7efb..ef414bf 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
 @@ -30,7 +30,7 @@
@@ -385,7 +405,7 @@ index f3f7efb..1025679 100644
  #include "freertos/idf_additions.h"
  #endif
  #include "esp_timer.h"
-@@ -67,7 +67,22 @@
+@@ -67,7 +67,25 @@
  #include "ota.h"
  #include "link_pairing.h"
  #include "bug_report.h"
@@ -398,6 +418,9 @@ index f3f7efb..1025679 100644
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +#include "presence.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_WEB
++#include "web_console.h"
++#endif
 +#if CONFIG_HOMEHUB_DHT_SENSOR
 +#include "dht_sensor.h"
 +#endif
@@ -408,7 +431,7 @@ index f3f7efb..1025679 100644
  #if CONFIG_HOMEHUB_VOICE
  #include "voice.h"
  #endif
-@@ -90,6 +105,9 @@
+@@ -90,6 +108,9 @@
  #elif CONFIG_MUSE_P4_CSI_CAMERA
  #include "boards/p4_csi_camera.h"
  #define camera_capture_base64 p4_csi_camera_capture
@@ -418,7 +441,7 @@ index f3f7efb..1025679 100644
  #endif
  #if CONFIG_MUSE_ENABLED
  #include "muse_glue.h"
-@@ -1654,7 +1672,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
+@@ -1654,7 +1675,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
  }
  #endif
  
@@ -427,7 +450,7 @@ index f3f7efb..1025679 100644
  typedef struct {
      noise_ctrl_session_generation_t session_generation;
      char request_id[64];
-@@ -1684,6 +1702,27 @@ static void watcher_camera_capture_task(void *arg) {
+@@ -1684,6 +1705,27 @@ static void watcher_camera_capture_task(void *arg) {
  }
  #endif
  
@@ -455,7 +478,7 @@ index f3f7efb..1025679 100644
  // ---- WebSocket command callbacks -------------------------------------------
  
  typedef enum {
-@@ -1991,7 +2030,7 @@ static cJSON *on_ws_command(
+@@ -1991,7 +2033,7 @@ static cJSON *on_ws_command(
          return result;
      }
  #endif
@@ -464,7 +487,7 @@ index f3f7efb..1025679 100644
      if (strcmp(command, "camera.capture") == 0) {
          watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
          if (!args) return command_error("out_of_memory", "failed to allocate camera request");
-@@ -2007,11 +2046,44 @@ static cJSON *on_ws_command(
+@@ -2007,11 +2049,44 @@ static cJSON *on_ws_command(
          return async;
      }
  #endif
@@ -509,7 +532,7 @@ index f3f7efb..1025679 100644
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      if (strcmp(command, "sensors.read") == 0) {
          return sensecap_sensors_command();
-@@ -2858,6 +2930,18 @@ void app_run(void) {
+@@ -2858,6 +2933,21 @@ void app_run(void) {
  #if CONFIG_HOMEHUB_VOICE
      voice_init();
  #endif
@@ -524,6 +547,9 @@ index f3f7efb..1025679 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +    presence_start();
++#endif
++#if CONFIG_HOMEHUB_BOX3_WEB
++    web_console_start();
 +#endif
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      sensecap_sensors_init();
@@ -616,7 +642,7 @@ index 7f0c67d..4b44c7c 100644
  #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
      sticky_power_hold();
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..68b442e 100644
+index 47f0972..061039c 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -16,6 +16,9 @@
@@ -692,7 +718,7 @@ index 47f0972..68b442e 100644
  #else
                  "Capture one still 1280x960 JPEG frame from the device camera. "
  #endif
-@@ -1580,6 +1613,30 @@ static char *build_register_json(void) {
+@@ -1580,6 +1613,31 @@ static char *build_register_json(void) {
      cJSON_AddNumberToObject(
          cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
  #endif
@@ -716,14 +742,15 @@ index 47f0972..68b442e 100644
 +                "Whether someone is in front of the BOX-3 camera, from the Grove's model "
 +                "checked every 2 seconds in the background (paused during calls): "
 +                "present, and seconds since they arrived, were last seen and last left "
-+                "(null when unknown), plus the camera status. Instant; use it for how long "
-+                "someone has been here or when they left. For a fresh look, use camera.detect.",
++                "(null when unknown), the camera status and the last 10 arrivals and "
++                "departures. Instant; use it for how long someone has been here or when they "
++                "left. For a fresh look, use camera.detect.",
 +                nullptr, nullptr);
 +#endif
  
      if (ota_is_enabled()) {
          cJSON *ota_required = cJSON_CreateObject();
-@@ -1603,6 +1660,16 @@ static char *build_register_json(void) {
+@@ -1603,6 +1661,16 @@ static char *build_register_json(void) {
  
      cJSON_AddItemToObject(params, "commands_v2", commands);
      cJSON_AddItemToObject(root, "params", params);
@@ -740,7 +767,7 @@ index 47f0972..68b442e 100644
  
      // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
      // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
-@@ -2044,6 +2111,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
+@@ -2044,6 +2112,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
      lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
  }
  
@@ -802,7 +829,7 @@ index 47f0972..68b442e 100644
  static session_result_t run_session(stack_monitor_t *stack) {
      session_result_t result = SESSION_FAILED;
      uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
-@@ -2053,24 +2175,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
+@@ -2053,24 +2176,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
      pending_json_body control_tx;
      identity_fetch identity = {};
  
@@ -854,10 +881,10 @@ index 47f0972..68b442e 100644
      // tunnel batch holding a lone handshake packet or a short reply) waited
      // until everything sent before it was acknowledged, adding ~100 ms to
 diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
-index 1602c22..a4d853a 100644
+index 1602c22..f7f02d7 100644
 --- a/esp32/main/sdk_token_console.c
 +++ b/esp32/main/sdk_token_console.c
-@@ -29,6 +29,18 @@
+@@ -29,6 +29,21 @@
  #include "soc/soc_caps.h"
  
  #include "identity.h"
@@ -873,10 +900,13 @@ index 1602c22..a4d853a 100644
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY
 +#include "notify.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_WEB
++#include "web_console.h"
++#endif
  
  // The chip's own USB port, where it has one and the log goes to it.
  #define USJ_CONSOLE (SOC_USB_SERIAL_JTAG_SUPPORTED && \
-@@ -44,6 +56,18 @@ static const char *TAG = "link.sdk_token";
+@@ -44,6 +59,21 @@ static const char *TAG = "link.sdk_token";
  #define COMMAND_LINE_MAX 96
  
  bool sdk_token_console_command(const char *line) {
@@ -891,6 +921,9 @@ index 1602c22..a4d853a 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY
 +    if (notify_console_command(line)) return true;
++#endif
++#if CONFIG_HOMEHUB_BOX3_WEB
++    if (web_console_console_command(line)) return true;
 +#endif
      if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
      const char *token = line + strlen(COMMAND);

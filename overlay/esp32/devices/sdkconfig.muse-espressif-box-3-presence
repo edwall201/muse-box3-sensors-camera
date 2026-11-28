@@ -9,3 +9,6 @@ CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S=1800
 # Phone pushes through ntfy on arrivals. Nothing is sent until a topic is set
 # on the USB console (>notify_topic=<topic>, kept in NVS).
 CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY=y
+# Web page on the home network (photos, near-live view, presence, sensors).
+# It stays off until a password is set on the USB console (>web_password=).
+CONFIG_HOMEHUB_BOX3_WEB=y

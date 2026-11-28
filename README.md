@@ -9,6 +9,7 @@ Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision A
 | On-camera detection | `camera.detect`; runs the AI model flashed on the Grove and returns labels, scores and box positions, no photo |
 | Presence | Checks for people every 2 seconds with the Grove's model; someone arriving wakes the screen and starts a Muse call that says hello. `presence.read` says whether someone is there and since when |
 | Phone push | Arrivals send a push to your phone through [ntfy](https://ntfy.sh), optionally with a photo |
+| Web page | On the home network: a photo on demand, a near-live view, presence with recent arrivals and departures, and the sensor readings |
 | Device guide | `device.guide`; hardware usage notes generated from the enabled features |
 | Realtime voice | The Muse SDK's built-in calls |
 | External button | GPIO41; press to start a call, press again to hang up |
@@ -97,6 +98,7 @@ USB diagnostic commands:
 >camera_detect
 >presence
 >notify
+>web
 ```
 
 `device_test` reports the device identity and the current sensor cache; `camera_test` asynchronously returns one JPEG as Base64; `camera_detect` runs the Grove's model once and prints its results; `presence` prints the presence watch's state.
@@ -131,6 +133,18 @@ Arrivals can also reach your phone through [ntfy](https://ntfy.sh), a free push 
 The topic is kept in the BOX-3's NVS, not in the firmware or this repository, and survives reflashing. `>notify_topic=` with nothing after it turns pushes off; `>notify` shows the settings and the last result.
 
 Each arrival sends one push, at most once a minute, and not for whoever is there at start-up. `>notify_photo=1` attaches a fresh photo; it is stored on the ntfy server for a few hours, where anyone with the topic can open it. `>notify_server=https://...` uses a self-hosted ntfy server instead of `https://ntfy.sh`. A push opens its own TLS connection, so it is skipped when memory is short of the 16 KB the Muse link keeps in reserve.
+
+### Web page on the home network
+
+The BOX-3 can serve a small page to a phone or computer on the same Wi-Fi: a photo on demand that Download saves with the time in its name, a near-live view, whether someone is there with the last ten arrivals and departures, and the temperature and humidity. Set a password on the USB console, then open the address `>web` prints and sign in as `box3`:
+
+```text
+>web_password=<8-64 characters, no spaces or ':'>
+>web
+@web {"running":true,"url":"http://192.168.1.50/","user":"box3"}
+```
+
+The password is kept in NVS; `>web_password=` with nothing after it turns the page off. A photo takes about 3-4 s over I²C, so Live shows one photo after another rather than video, and presence checks pause while it runs. There is no mDNS name, so give the BOX-3 a fixed address in your router to keep the bookmark working. The page is plain HTTP: the password and photos cross your network unencrypted, so use it only on a network you trust, and reach it from outside through a VPN to your home network rather than a port forward.
 
 ## "Hey Muse" wake word
 

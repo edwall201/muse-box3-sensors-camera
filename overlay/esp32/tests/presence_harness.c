@@ -4,9 +4,13 @@
 
 static int64_t now_ms;
 static bool in_call, menu_open, asleep, seen_next, offline;
+static int score_seen = 80;   /* the score a sighting reports */
 static muse_mode_t mode_now = MUSE_MODE_IDLE;
 static esp_err_t camera_err = ESP_OK;
-static int checks, wakes, pokes, downs, ups, task_fail;
+static int checks, wakes, pokes, downs, ups, task_fail, arrivals, pushes;
+#if NOTIFY
+void notify_arrival(void) { pushes++; }
+#endif
 static void (*task_fn)(void *);
 
 int64_t esp_timer_get_time(void) { return now_ms * 1000; }
@@ -19,10 +23,9 @@ int xTaskCreateWithCaps(void (*fn)(void *), const char *name, unsigned stack, vo
     task_fn = fn;
     return task_fail ? 0 : pdPASS;
 }
-esp_err_t grove_camera_presence(int min_score, bool *seen) {
-    assert(min_score == 75);
+esp_err_t grove_camera_presence(int *best_score) {
     checks++;
-    *seen = camera_err == ESP_OK && seen_next;
+    *best_score = camera_err == ESP_OK && seen_next ? score_seen : 0;
     return camera_err;
 }
 bool muse_voice_in_call(void) { return in_call; }
@@ -70,6 +73,7 @@ static void leave(void) {
     assert(s_state.left_ms - last_seen >= LEAVE_MS && s_state.left_ms - last_seen < LEAVE_MS + 2000);
 }
 static void arrive(void) {
+    arrivals++;
     poll(true);
     assert(!s_state.present); /* one sighting is not an arrival */
     poll(true);
@@ -87,16 +91,26 @@ int main(void) {
     cJSON_Delete(payload);
 
     /* A single sighting between misses never arrives. */
-    poll(true); poll(false); poll(true); poll(false);
+    poll(true); poll(false); poll(false); poll(true); poll(false); poll(false);
     assert(!s_state.present && wakes == 0);
     payload = read_payload();
     assert(cJSON_IsFalse(cJSON_GetObjectItem(payload, "present")));
     assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(payload, "camera")), "ok"));
     cJSON_Delete(payload);
 
-    /* First arrival after start-up: wakes the screen, never calls. */
+    /* Below the threshold, sightings do not count. */
+    score_seen = MIN_SCORE - 1;
+    for (int i = 0; i < 5; i++) poll(true);
+    assert(!s_state.present);
+    score_seen = MIN_SCORE;
+
+    /* First arrival after start-up, two in three checks: wakes the screen, never calls. */
     asleep = true;
-    arrive();
+    arrivals++;
+    poll(true); poll(false);
+    assert(!s_state.present);
+    poll(true);
+    assert(s_state.present);
     assert(wakes == 1 && downs == 0);
     now_ms += 5000;
     payload = read_payload();
@@ -159,6 +173,8 @@ int main(void) {
     assert(poll(false) == POLL_MS && s_failures == 0);
     assert(!strcmp(camera_text(), "ok"));
 
+    /* Every arrival but the start-up one pushes, whatever the greeting did. */
+    assert(pushes == (NOTIFY ? arrivals - 1 : 0));
     assert(!presence_console_command("presence_x"));
     assert(presence_console_command("presence"));
     return 0;

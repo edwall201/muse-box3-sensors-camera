@@ -344,21 +344,20 @@ static void test_detect(void) {
     atomic_store(&s_busy, false);
 }
 static void test_presence(void) {
-    bool seen = true;
+    int best = -1;
     mode = HEALTHY; pending = cursor = 0; now_ms = 0; invoke_count = info_count = 0;
-    assert(grove_camera_presence(75, &seen) == ESP_OK && seen); /* person scored 87 */
+    /* 87 and an over-range 140, clamped to 100: the best is 100. */
+    assert(grove_camera_presence(&best) == ESP_OK && best == 100);
     assert(invoke_count == 1 && info_count == 0 && !atomic_load(&s_busy) && !s_rx.buf);
-    assert(grove_camera_presence(101, &seen) == ESP_OK && !seen);
     mode = REAL_EMPTY;
-    assert(grove_camera_presence(75, &seen) == ESP_OK && !seen);
+    assert(grove_camera_presence(&best) == ESP_OK && best == 0);
     mode = REAL_FACE;
-    assert(grove_camera_presence(80, &seen) == ESP_OK && seen);
-    assert(grove_camera_presence(81, &seen) == ESP_OK && !seen);
+    assert(grove_camera_presence(&best) == ESP_OK && best == 80);
     mode = NO_REPLY; now_ms = 0;
-    assert(grove_camera_presence(75, &seen) != ESP_OK && !seen && now_ms < PRESENCE_MS + 100);
-    int before = command_count; now_ms = 0;
+    assert(grove_camera_presence(&best) != ESP_OK && best == 0 && now_ms < PRESENCE_MS + 100);
+    int before = command_count; now_ms = 0; best = -1;
     atomic_store(&s_busy, true); /* a command holds the camera: no waiting */
-    assert(grove_camera_presence(75, &seen) == ESP_ERR_INVALID_STATE && !seen);
+    assert(grove_camera_presence(&best) == ESP_ERR_INVALID_STATE && best == 0);
     assert(command_count == before && now_ms == 0);
     atomic_store(&s_busy, false);
 }

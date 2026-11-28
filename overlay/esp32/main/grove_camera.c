@@ -501,9 +501,9 @@ cJSON *grove_camera_detect(const char **error)
     return payload;
 }
 
-esp_err_t grove_camera_presence(int min_score, bool *seen)
+esp_err_t grove_camera_presence(int *best_score)
 {
-    *seen = false;
+    *best_score = 0;
     if (!take_camera(0)) return ESP_ERR_INVALID_STATE;
     cJSON *payload = NULL;
     esp_err_t err = prepare();
@@ -511,9 +511,8 @@ esp_err_t grove_camera_presence(int min_score, bool *seen)
     if (err == ESP_OK) err = detect_once(esp_timer_get_time() + PRESENCE_MS * 1000LL, false, &payload);
     const cJSON *object;
     cJSON_ArrayForEach(object, cJSON_GetObjectItemCaseSensitive(payload, "objects")) {
-        if (cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(object, "score")) >= min_score) {
-            *seen = true;
-        }
+        double score = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(object, "score"));
+        if (score > *best_score) *best_score = (int)score;   /* NaN never is */
     }
     cJSON_Delete(payload);
     atomic_store(&s_busy, false);

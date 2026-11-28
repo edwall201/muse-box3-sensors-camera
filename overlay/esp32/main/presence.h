@@ -7,7 +7,8 @@
 
 /* Background presence watch with the model flashed on the Grove Vision AI V2.
  * Every 2 seconds, outside calls, one detection runs; someone has arrived
- * after two checks in a row see an object scoring at least 75, and has left
+ * after two of the last three checks see an object scoring at least
+ * CONFIG_HOMEHUB_BOX3_PRESENCE_MIN_SCORE (60), and has left
  * after 30 seconds without one. On arrival the screen wakes and, with
  * CONFIG_HOMEHUB_BOX3_PRESENCE_GREET, an idle home screen starts a Muse call
  * (at most once per cooldown; never for the first arrival after start-up). */

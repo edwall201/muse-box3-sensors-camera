@@ -221,8 +221,8 @@ in front of the device and whether it used `camera.detect`.
 The optional `devices/sdkconfig.muse-espressif-box-3-presence` overlay
 (`CONFIG_HOMEHUB_BOX3_PRESENCE`) runs one detection every 2 seconds in a
 low-priority task, without the model description or a retry, and pauses
-during calls. Two checks in a row with an object scoring at least 75 mean
-someone arrived; 30 seconds without one, counted from the end of a call if
+during calls. Two of the last three checks with an object scoring at least
+`CONFIG_HOMEHUB_BOX3_PRESENCE_MIN_SCORE` (60) mean someone arrived; 30 seconds without one, counted from the end of a call if
 one was on, mean they left. A failed check changes nothing; after three in a
 row the checks back off to 4, 8, 16, 32 and then 60 seconds, and return to
 2 seconds once the Grove answers. A check never waits for the camera: while
@@ -245,6 +245,19 @@ logs the reason.
 `paused during a call`), `present` (null before the first check) and
 `arrived_s`, `last_seen_s` and `last_left_s` in seconds ago, null when
 unknown. `>presence` prints the same payload as `@presence`.
+
+With `CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY`, each arrival except the one at
+start-up also starts a push task (8 KB PSRAM stack) that POSTs a text
+message to `<server>/<topic>` on an ntfy server, or PUTs a fresh JPEG with
+the text in the `Message` header when `>notify_photo=1`. At most one push
+runs at a time and one is started per minute. Before connecting it checks
+that DMA-capable and internal memory both keep the Noise link's 16 KB
+transmit reserve plus 4 KB, as image downloads do (TLS buffers are in
+PSRAM); otherwise the push is skipped. The topic,
+server and photo setting are NVS keys (`notify_topic`, `notify_server`,
+`notify_photo`) set from the USB console; with no topic nothing is sent.
+`>notify` prints `@notify` with the settings, the topic shortened to its
+first three characters, and the last result.
 
 References: [Grove circuit diagram](https://files.seeedstudio.com/wiki/grove-vision-ai-v2/Grove_Vision_AI_Module_V2_Circuit_Diagram.pdf),
 [Seeed SSCMA I2C implementation](https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA/blob/main/src/Seeed_Arduino_SSCMA.cpp),

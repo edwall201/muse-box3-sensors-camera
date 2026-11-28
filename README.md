@@ -8,6 +8,7 @@ Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision A
 | Photo capture | `camera.capture`; returns a 640 × 480 JPEG fetched from the Grove over I²C |
 | On-camera detection | `camera.detect`; runs the AI model flashed on the Grove and returns labels, scores and box positions, no photo |
 | Presence | Checks for people every 2 seconds with the Grove's model; someone arriving wakes the screen and starts a Muse call that says hello. `presence.read` says whether someone is there and since when |
+| Phone push | Arrivals send a push to your phone through [ntfy](https://ntfy.sh), optionally with a photo |
 | Device guide | `device.guide`; hardware usage notes generated from the enabled features |
 | Realtime voice | The Muse SDK's built-in calls |
 | External button | GPIO41; press to start a call, press again to hang up |
@@ -95,6 +96,7 @@ USB diagnostic commands:
 >camera_test
 >camera_detect
 >presence
+>notify
 ```
 
 `device_test` reports the device identity and the current sensor cache; `camera_test` asynchronously returns one JPEG as Base64; `camera_detect` runs the Grove's model once and prints its results; `presence` prints the presence watch's state.
@@ -103,7 +105,7 @@ The Wi-Fi static TX buffer count is set to 4 to keep enough DMA memory for sendi
 
 ## Presence: greet whoever arrives
 
-With a person or face model on the Grove, the BOX-3 notices when someone sits down in front of it. Every 2 seconds, outside calls, it runs the model once (about 0.35 s, no photo). Two checks in a row with an object scoring 75 or more mean someone arrived; 30 seconds without one mean they left.
+With a person or face model on the Grove, the BOX-3 notices when someone sits down in front of it. Every 2 seconds, outside calls, it runs the model once (about 0.35 s, no photo). Two of the last three checks with an object scoring 60 or more (`CONFIG_HOMEHUB_BOX3_PRESENCE_MIN_SCORE`) mean someone arrived; 30 seconds without one mean they left. With the Face Detection model, faces scored 83-88 in daylight but 50-77 in a dim room, so a higher threshold or two checks in a row noticed arrivals only after about a minute in the evening.
 
 When someone arrives, the screen wakes. From an idle home screen, the BOX-3 then starts a Muse call, as the call button does, and Muse opens it with a hello. It does not call for whoever is already there when the BOX-3 starts, calls at most once every 30 minutes, and does nothing while a call is on, the menu is open, Muse is busy or not connected (offline, the tap would record a voice note instead). The call opens the microphone; to only wake the screen, build without `CONFIG_HOMEHUB_BOX3_PRESENCE_GREET`.
 
@@ -112,10 +114,23 @@ Ask Muse how long you have been at your desk, or when you left: `presence.read` 
 | | |
 |---|---|
 | Profile | `devices/sdkconfig.muse-espressif-box-3-presence`, included by `scripts/build.py` |
-| Options | `CONFIG_HOMEHUB_BOX3_PRESENCE`, `CONFIG_HOMEHUB_BOX3_PRESENCE_GREET`, `CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S` (1800, 30 minutes) |
+| Options | `CONFIG_HOMEHUB_BOX3_PRESENCE`, `CONFIG_HOMEHUB_BOX3_PRESENCE_MIN_SCORE` (60), `CONFIG_HOMEHUB_BOX3_PRESENCE_GREET`, `CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S` (1800, 30 minutes) |
 | Log | `link.presence`: arrivals, leaving, and why a greeting call did not start |
 
 Tested on the BOX-3 with the Face Detection model: leaving was noticed 30 s after the last sighting, and on returning, the greeting call was live about 1.5 s after the arrival. Within the cooldown, later arrivals did not call, and whoever was there at start-up did not trigger one. About one background check in ten to twenty timed out on I²C; a failed check changes nothing and the next one runs as usual.
+
+### Phone push on arrivals
+
+Arrivals can also reach your phone through [ntfy](https://ntfy.sh), a free push service with an app for Android and iPhone. In the app, subscribe to a topic name only you know; it works like a password, since anyone with the name can read the pushes. Then set the same name on the BOX-3 USB console:
+
+```text
+>notify_topic=<your topic>
+>notify_test
+```
+
+The topic is kept in the BOX-3's NVS, not in the firmware or this repository, and survives reflashing. `>notify_topic=` with nothing after it turns pushes off; `>notify` shows the settings and the last result.
+
+Each arrival sends one push, at most once a minute, and not for whoever is there at start-up. `>notify_photo=1` attaches a fresh photo; it is stored on the ntfy server for a few hours, where anyone with the topic can open it. `>notify_server=https://...` uses a self-hosted ntfy server instead of `https://ntfy.sh`. A push opens its own TLS connection, so it is skipped when memory is short of the 16 KB the Muse link keeps in reserve.
 
 ## "Hey Muse" wake word
 

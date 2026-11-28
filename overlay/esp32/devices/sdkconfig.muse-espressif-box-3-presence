@@ -6,3 +6,6 @@
 CONFIG_HOMEHUB_BOX3_PRESENCE=y
 CONFIG_HOMEHUB_BOX3_PRESENCE_GREET=y
 CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S=1800
+# Phone pushes through ntfy on arrivals. Nothing is sent until a topic is set
+# on the USB console (>notify_topic=<topic>, kept in NVS).
+CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY=y

@@ -19,11 +19,13 @@
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_voice_call.h"
+#include "notify.h"
 #include "sdkconfig.h"
 
 #define POLL_MS 2000
-#define MIN_SCORE 75
-#define ARRIVE_HITS 2
+#define MIN_SCORE CONFIG_HOMEHUB_BOX3_PRESENCE_MIN_SCORE
+#define ARRIVE_HITS 2     /* of the last ARRIVE_WINDOW checks */
+#define ARRIVE_WINDOW 3
 #define LEAVE_MS 30000
 #define FAILURES_BEFORE_BACKOFF 3
 #define BACKOFF_MAX_MS 60000
@@ -37,7 +39,7 @@ typedef enum { PRESENCE_NONE, PRESENCE_ARRIVED, PRESENCE_LEFT } presence_event_t
 typedef struct {
     bool known;      /* at least one check succeeded */
     bool present;
-    int hits;        /* checks in a row that saw someone, while absent */
+    uint8_t recent;  /* one bit per recent check, newest lowest: 1 saw someone */
     int64_t seen_ms, arrived_ms, left_ms;
     int64_t quiet_from_ms;   /* leaving counts from the later of this and seen_ms */
 } presence_state_t;
@@ -57,17 +59,21 @@ static int64_t s_greeted_ms = -1;
 static presence_event_t presence_update(presence_state_t *p, bool seen, int64_t now_ms)
 {
     p->known = true;
+    /* Faces score unevenly in dim light: two sightings in the last three
+     * checks count, so one missed check does not hold an arrival back. */
+    p->recent = (uint8_t)(((p->recent << 1) | seen) & ((1u << ARRIVE_WINDOW) - 1));
     if (seen) {
         p->seen_ms = now_ms;
-        if (!p->present && ++p->hits >= ARRIVE_HITS) {
+        int hits = 0;
+        for (uint8_t bits = p->recent; bits; bits >>= 1) hits += bits & 1;
+        if (!p->present && hits >= ARRIVE_HITS) {
             p->present = true;
-            p->hits = 0;
+            p->recent = 0;
             p->arrived_ms = now_ms;
             return PRESENCE_ARRIVED;
         }
         return PRESENCE_NONE;
     }
-    p->hits = 0;
     int64_t quiet_since = p->seen_ms > p->quiet_from_ms ? p->seen_ms : p->quiet_from_ms;
     if (p->present && now_ms - quiet_since >= LEAVE_MS) {
         p->present = false;
@@ -107,6 +113,9 @@ static void arrived(int64_t now_ms)
         ESP_LOGI(TAG, "someone arrived");
         muse_state_poke();
     }
+#if CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY
+    if (!first) notify_arrival();   /* its own task: never waits here */
+#endif
 #if CONFIG_HOMEHUB_BOX3_PRESENCE_GREET
     /* Whoever was already there when the BOX-3 started has not arrived. */
     const char *blocked = first ? "first check after start-up" : greeting_blocked(now_ms);
@@ -138,12 +147,12 @@ static int presence_poll(void)
     if (s_paused) {
         s_paused = false;
         taskENTER_CRITICAL(&s_lock);
-        s_state.hits = 0;
+        s_state.recent = 0;
         s_state.quiet_from_ms = now_ms;   /* a long call is not time away */
         taskEXIT_CRITICAL(&s_lock);
     }
-    bool seen = false;
-    esp_err_t err = grove_camera_presence(MIN_SCORE, &seen);
+    int score = 0;
+    esp_err_t err = grove_camera_presence(&score);
     if (err == ESP_ERR_INVALID_STATE) return POLL_MS;   /* a command has the camera */
     if (err != ESP_OK) {
         if (++s_failures == FAILURES_BEFORE_BACKOFF) {
@@ -160,9 +169,12 @@ static int presence_poll(void)
     s_failures = 0;
     s_camera = CAMERA_OK;
     taskENTER_CRITICAL(&s_lock);
-    presence_event_t event = presence_update(&s_state, seen, now_ms);
+    presence_event_t event = presence_update(&s_state, score >= MIN_SCORE, now_ms);
     taskEXIT_CRITICAL(&s_lock);
-    if (event == PRESENCE_ARRIVED) arrived(now_ms);
+    if (event == PRESENCE_ARRIVED) {
+        ESP_LOGI(TAG, "arrival seen with score %d (threshold %d)", score, MIN_SCORE);
+        arrived(now_ms);
+    }
     else if (event == PRESENCE_LEFT) ESP_LOGI(TAG, "nobody seen for %d s: left", LEAVE_MS / 1000);
     return POLL_MS;
 }

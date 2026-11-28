@@ -52,10 +52,13 @@ class PresenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             (out / "fakes.h").write_text(FAKES)
-            config = f"#define GREET {int(greet)}\n"
+            # The greeting build also pushes; the other has neither.
+            config = (f"#define GREET {int(greet)}\n#define NOTIFY {int(greet)}\n"
+                      "#define CONFIG_HOMEHUB_BOX3_PRESENCE_MIN_SCORE 60\n")
             if greet:
                 config += ("#define CONFIG_HOMEHUB_BOX3_PRESENCE_GREET 1\n"
-                           "#define CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S 1800\n")
+                           "#define CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S 1800\n"
+                           "#define CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY 1\n")
             (out / "sdkconfig.h").write_text(config)
             for name in ["esp_err.h", "esp_heap_caps.h", "esp_log.h", "esp_timer.h",
                          "freertos/FreeRTOS.h", "freertos/idf_additions.h", "freertos/task.h",

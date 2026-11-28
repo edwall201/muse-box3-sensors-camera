@@ -167,7 +167,7 @@ index 3765547..640bfce 100644
  }
  
 diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
-index 7818684..0d05b07 100644
+index 7818684..d01604e 100644
 --- a/esp32/main/CMakeLists.txt
 +++ b/esp32/main/CMakeLists.txt
 @@ -49,6 +49,10 @@ set(GADGET_SRCS
@@ -181,7 +181,7 @@ index 7818684..0d05b07 100644
      nvs_flash
      esp_wifi
      esp_event
-@@ -119,6 +123,25 @@ endif()
+@@ -119,6 +123,28 @@ endif()
  if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
      list(APPEND GADGET_SRCS "sensecap_sensors.c")
  endif()
@@ -193,6 +193,9 @@ index 7818684..0d05b07 100644
 +endif()
 +if(CONFIG_HOMEHUB_BOX3_PRESENCE)
 +    list(APPEND GADGET_SRCS "presence.c")
++endif()
++if(CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY)
++    list(APPEND GADGET_SRCS "notify.c")
 +endif()
 +if(CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3)
 +    list(APPEND GADGET_SRCS "box3_device.c")
@@ -207,7 +210,7 @@ index 7818684..0d05b07 100644
  if(CONFIG_HOMEHUB_RETERMINAL_SHT4X)
      list(APPEND GADGET_SRCS "reterminal_sht4x.c")
  endif()
-@@ -146,6 +169,10 @@ idf_component_register(
+@@ -146,6 +172,10 @@ idf_component_register(
      REQUIRES ${GADGET_REQUIRES}
  )
  
@@ -219,7 +222,7 @@ index 7818684..0d05b07 100644
  # driver calls them across archives, so the linker can redirect them).
  if(CONFIG_HOMEHUB_FAST_GCM)
 diff --git a/esp32/main/Kconfig.projbuild b/esp32/main/Kconfig.projbuild
-index f70c11d..905d4df 100644
+index f70c11d..1742771 100644
 --- a/esp32/main/Kconfig.projbuild
 +++ b/esp32/main/Kconfig.projbuild
 @@ -225,6 +225,25 @@ menu "ESP32 Device SDK"
@@ -248,7 +251,7 @@ index f70c11d..905d4df 100644
      config HOMEHUB_FAST_GCM
          bool "Faster AES-GCM GHASH (chips without a GCM engine)"
          depends on MBEDTLS_HARDWARE_AES && !MBEDTLS_HARDWARE_GCM
-@@ -538,6 +557,98 @@ menu "ESP32 Device SDK"
+@@ -538,6 +557,120 @@ menu "ESP32 Device SDK"
              switch is on, the button keeps its setup role (tap to confirm
              pairing, hold to reset).
  
@@ -312,10 +315,22 @@ index f70c11d..905d4df 100644
 +        default n
 +        help
 +            Run the model flashed on the Grove every 2 seconds outside
-+            calls. Two checks in a row with an object scoring 75 or more
-+            mean someone arrived; 30 seconds without one mean they left.
-+            An arrival wakes the screen. presence.read reports whether
-+            someone is there and since when; >presence prints it.
++            calls. Two of the last three checks with an object scoring at
++            least the minimum score mean someone arrived; 30 seconds without
++            one mean they left. An arrival wakes the screen. presence.read
++            reports whether someone is there and since when; >presence
++            prints it.
++
++    config HOMEHUB_BOX3_PRESENCE_MIN_SCORE
++        int "Minimum score (0-100) that counts as someone there"
++        depends on HOMEHUB_BOX3_PRESENCE
++        range 1 100
++        default 60
++        help
++            Faces scored 83-88 in daylight and 50-77 in a dim room with the
++            Face Detection model; a background object scored a steady 50.
++            Lower it if arrivals are noticed late, raise it if something
++            that is not a person counts.
 +
 +    config HOMEHUB_BOX3_PRESENCE_GREET
 +        bool "Start a Muse call when someone arrives"
@@ -332,6 +347,16 @@ index f70c11d..905d4df 100644
 +        depends on HOMEHUB_BOX3_PRESENCE_GREET
 +        range 0 86400
 +        default 1800
++
++    config HOMEHUB_BOX3_PRESENCE_NOTIFY
++        bool "Phone push through ntfy when someone arrives"
++        depends on HOMEHUB_BOX3_PRESENCE
++        default n
++        help
++            Send a push to an ntfy topic (https://ntfy.sh or a self-hosted
++            server) on each arrival, at most once a minute, optionally with
++            a photo. Nothing is sent until a topic is set on the USB
++            console with >notify_topic=<topic>; it is kept in NVS.
 +
 +    config HOMEHUB_DHT_SENSOR
 +        bool "External DHT11 temperature and humidity on BOX-3 GPIO13"
@@ -829,10 +854,10 @@ index 47f0972..68b442e 100644
      // tunnel batch holding a lone handshake packet or a short reply) waited
      // until everything sent before it was acknowledged, adding ~100 ms to
 diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
-index 1602c22..c461abe 100644
+index 1602c22..a4d853a 100644
 --- a/esp32/main/sdk_token_console.c
 +++ b/esp32/main/sdk_token_console.c
-@@ -29,6 +29,15 @@
+@@ -29,6 +29,18 @@
  #include "soc/soc_caps.h"
  
  #include "identity.h"
@@ -845,10 +870,13 @@ index 1602c22..c461abe 100644
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +#include "presence.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY
++#include "notify.h"
++#endif
  
  // The chip's own USB port, where it has one and the log goes to it.
  #define USJ_CONSOLE (SOC_USB_SERIAL_JTAG_SUPPORTED && \
-@@ -44,6 +53,15 @@ static const char *TAG = "link.sdk_token";
+@@ -44,6 +56,18 @@ static const char *TAG = "link.sdk_token";
  #define COMMAND_LINE_MAX 96
  
  bool sdk_token_console_command(const char *line) {
@@ -860,6 +888,9 @@ index 1602c22..c461abe 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +    if (presence_console_command(line)) return true;
++#endif
++#if CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY
++    if (notify_console_command(line)) return true;
 +#endif
      if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
      const char *token = line + strlen(COMMAND);

@@ -338,7 +338,28 @@ static void test_detect(void) {
     assert(now_ms < DETECT_MS);
     atomic_store(&s_busy, true);
     const char *error;
+    now_ms = 0;
     assert(!grove_camera_detect(&error) && !strcmp(error, "camera busy"));
+    assert(now_ms >= COMMAND_WAIT_MS); /* waited for a presence check first */
+    atomic_store(&s_busy, false);
+}
+static void test_presence(void) {
+    bool seen = true;
+    mode = HEALTHY; pending = cursor = 0; now_ms = 0; invoke_count = info_count = 0;
+    assert(grove_camera_presence(75, &seen) == ESP_OK && seen); /* person scored 87 */
+    assert(invoke_count == 1 && info_count == 0 && !atomic_load(&s_busy) && !s_rx.buf);
+    assert(grove_camera_presence(101, &seen) == ESP_OK && !seen);
+    mode = REAL_EMPTY;
+    assert(grove_camera_presence(75, &seen) == ESP_OK && !seen);
+    mode = REAL_FACE;
+    assert(grove_camera_presence(80, &seen) == ESP_OK && seen);
+    assert(grove_camera_presence(81, &seen) == ESP_OK && !seen);
+    mode = NO_REPLY; now_ms = 0;
+    assert(grove_camera_presence(75, &seen) != ESP_OK && !seen && now_ms < PRESENCE_MS + 100);
+    int before = command_count; now_ms = 0;
+    atomic_store(&s_busy, true); /* a command holds the camera: no waiting */
+    assert(grove_camera_presence(75, &seen) == ESP_ERR_INVALID_STATE && !seen);
+    assert(command_count == before && now_ms == 0);
     atomic_store(&s_busy, false);
 }
 int main(void) {
@@ -370,6 +391,7 @@ int main(void) {
     mode = HEALTHY; created_task(NULL);
     assert(task_deleted == 1 && !atomic_load(&s_console_busy));
     test_detect();
+    test_presence();
     assert(grove_camera_console_command("camera_detect"));
     assert(grove_camera_console_command("camera_test")); /* shares the one test slot */
     mode = HEALTHY; pending = cursor = 0; created_task(NULL);

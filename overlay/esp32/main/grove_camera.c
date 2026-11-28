@@ -36,6 +36,8 @@
 #define INFO_MAX (16 * 1024)
 #define STEP_MS 4000        /* one AT reply, or one INVOKE event */
 #define RETRY_MIN_MS 3000   /* time a second detection attempt needs */
+#define COMMAND_WAIT_MS 5000 /* a command waits this long for a presence check */
+#define PRESENCE_MS 6000    /* one background presence check */
 
 static const char *TAG = "link.grove.camera";
 static i2c_bus_handle_t s_bus;
@@ -43,6 +45,17 @@ static i2c_bus_device_handle_t s_dev;
 static atomic_bool s_busy;
 static atomic_bool s_console_busy;
 static sscma_rx_t s_rx = { .max = RX_MAX };
+
+/* Muse's commands wait for a background presence check to finish; the
+ * presence check itself never waits (wait_ms 0). */
+static bool take_camera(int wait_ms)
+{
+    for (int waited = 0; atomic_exchange(&s_busy, true); waited += 20) {
+        if (waited >= wait_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return true;
+}
 
 static void gap(void)
 {
@@ -238,7 +251,7 @@ bool grove_camera_capture(char **jpeg_base64, const char **error)
     if (!jpeg_base64 || !error) return false;
     *jpeg_base64 = NULL;
     *error = NULL;
-    if (atomic_exchange(&s_busy, true)) {
+    if (!take_camera(COMMAND_WAIT_MS)) {
         *error = "camera busy";
         return false;
     }
@@ -414,14 +427,14 @@ static esp_err_t add_results(cJSON *payload, const cJSON *data, const cJSON *cla
     return ESP_OK;
 }
 
-static esp_err_t detect_once(int64_t deadline, cJSON **out)
+static esp_err_t detect_once(int64_t deadline, bool with_info, cJSON **out)
 {
     *out = NULL;
     sscma_rx_free(&s_rx);
     esp_err_t err = request("AT+BREAK\r\n", "BREAK", deadline);
     sscma_rx_free(&s_rx);
     if (err == ESP_OK) err = request("AT+SENSOR=1,1,2\r\n", "SENSOR", deadline);
-    cJSON *info = err == ESP_OK ? model_info(deadline) : NULL;
+    cJSON *info = err == ESP_OK && with_info ? model_info(deadline) : NULL;
     cJSON *event = NULL, *payload = NULL;
     /* One inference, results only: no image is transferred. */
     if (err == ESP_OK) {
@@ -451,7 +464,7 @@ cJSON *grove_camera_detect(const char **error)
 {
     if (!error) return NULL;
     *error = NULL;
-    if (atomic_exchange(&s_busy, true)) {
+    if (!take_camera(COMMAND_WAIT_MS)) {
         *error = "camera busy";
         return NULL;
     }
@@ -461,7 +474,7 @@ cJSON *grove_camera_detect(const char **error)
     bool retried = false;
     esp_err_t err = prepare();
     if (err == ESP_OK) {
-        err = detect_once(deadline, &payload);
+        err = detect_once(deadline, true, &payload);
         /* On the BOX-3 about one run in ten lost a reply or hit an I2C error,
          * while the same commands over the Grove's USB never failed. Each
          * attempt starts with BREAK, so one more within the deadline is safe. */
@@ -469,7 +482,7 @@ cJSON *grove_camera_detect(const char **error)
             && deadline - esp_timer_get_time() >= RETRY_MIN_MS * 1000LL) {
             ESP_LOGW(TAG, "detection attempt failed (%s); retrying once", esp_err_to_name(err));
             retried = true;
-            err = detect_once(deadline, &payload);
+            err = detect_once(deadline, true, &payload);
         }
     }
     if (err == ESP_OK) {
@@ -486,6 +499,25 @@ cJSON *grove_camera_detect(const char **error)
     }
     atomic_store(&s_busy, false);
     return payload;
+}
+
+esp_err_t grove_camera_presence(int min_score, bool *seen)
+{
+    *seen = false;
+    if (!take_camera(0)) return ESP_ERR_INVALID_STATE;
+    cJSON *payload = NULL;
+    esp_err_t err = prepare();
+    /* No retry and no model description: the next check is seconds away. */
+    if (err == ESP_OK) err = detect_once(esp_timer_get_time() + PRESENCE_MS * 1000LL, false, &payload);
+    const cJSON *object;
+    cJSON_ArrayForEach(object, cJSON_GetObjectItemCaseSensitive(payload, "objects")) {
+        if (cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(object, "score")) >= min_score) {
+            *seen = true;
+        }
+    }
+    cJSON_Delete(payload);
+    atomic_store(&s_busy, false);
+    return err;
 }
 
 static void console_test(void *arg)

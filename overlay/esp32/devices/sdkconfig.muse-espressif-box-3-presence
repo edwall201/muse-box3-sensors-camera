@@ -1,0 +1,8 @@
+# Watch for people with the model flashed on the Grove (checked every 2 s
+# outside calls). An arrival wakes the screen and, from an idle home screen,
+# starts a Muse call that opens with a greeting: never for the first arrival
+# after start-up, and at most once per cooldown. presence.read reports it.
+# Load after the Grove camera and live-voice overlays.
+CONFIG_HOMEHUB_BOX3_PRESENCE=y
+CONFIG_HOMEHUB_BOX3_PRESENCE_GREET=y
+CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S=1800

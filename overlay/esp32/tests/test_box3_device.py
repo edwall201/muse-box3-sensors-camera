@@ -22,7 +22,8 @@ class Box3DeviceTest(unittest.TestCase):
                 '#define CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3 1\n' +
                 ''.join(f'#define {name} {int(enabled)}\n' for name in [
                     'CONFIG_HOMEHUB_BOX3_GROVE_CAMERA', 'CONFIG_HOMEHUB_DHT_SENSOR',
-                    'CONFIG_HOMEHUB_BOX3_CALL_BUTTON', 'CONFIG_MUSE_REALTIME_VOICE']))
+                    'CONFIG_HOMEHUB_BOX3_CALL_BUTTON', 'CONFIG_MUSE_REALTIME_VOICE',
+                    'CONFIG_HOMEHUB_BOX3_PRESENCE']))
             (out / "test.c").write_text(source)
             binary = out / "test"
             command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra',
@@ -68,12 +69,14 @@ int main(void) {
                 self.assertLessEqual(len(guide['guide'].encode()), 2048)
                 self.assertEqual('camera.capture' in guide['guide'], enabled)
                 self.assertEqual('camera.detect' in guide['guide'], enabled)
+                self.assertEqual('presence.read' in guide['guide'], enabled)
                 self.assertEqual('sensors.read' in guide['guide'], enabled)
                 device = json.loads(output[1].split('@device ', 1)[1])
                 self.assertEqual(device['device_family'], 'gadget')
                 self.assertTrue(device['device.guide'])
                 self.assertEqual('camera.capture' in device, enabled)
                 self.assertEqual('camera.detect' in device, enabled)
+                self.assertEqual('presence.read' in device, enabled)
                 self.assertEqual('sensors.read' in device, enabled)
                 if enabled:
                     self.assertEqual(device['sensors.read']['error']['code'], 'no_readings')
@@ -121,9 +124,10 @@ int main(void) {
                 self.assertEqual('camera.capture' in commands, enabled)
                 self.assertEqual('sensors.read' in commands, enabled)
                 self.assertEqual('camera.detect' in commands, enabled)
+                self.assertEqual('presence.read' in commands, enabled)
                 if enabled:
                     self.assertEqual(commands['camera.capture']['timeout_ms'], 30000)
-                    self.assertEqual(commands['camera.detect']['timeout_ms'], 20000)
+                    self.assertEqual(commands['camera.detect']['timeout_ms'], 25000)
 
 
 if __name__ == '__main__':

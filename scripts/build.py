@@ -73,7 +73,7 @@ def main():
     defaults = [sdk / "sdkconfig.defaults", sdk / "devices/sdkconfig.muse"]
     defaults += [sdk / ("devices/sdkconfig.muse-espressif-box-3" + suffix)
                  for suffix in ["", "-dht11", "-voice", "-call-button", "-grove-camera",
-                                "-wakeword"]]
+                                "-wakeword", "-presence"]]
     if token_file.exists():
         defaults.append(token_file)
     subprocess.run([*idf, "-B", str(build), "-DIDF_TARGET=esp32s3",
@@ -84,6 +84,7 @@ def main():
     for line in ["CONFIG_HOMEHUB_DHT_SENSOR=y", "CONFIG_HOMEHUB_BOX3_CALL_BUTTON=y",
                  "CONFIG_HOMEHUB_BOX3_GROVE_CAMERA=y", "CONFIG_MUSE_REALTIME_VOICE=y",
                  "CONFIG_HOMEHUB_BOX3_WAKE_WORD=y",
+                 "CONFIG_HOMEHUB_BOX3_PRESENCE=y", "CONFIG_HOMEHUB_BOX3_PRESENCE_GREET=y",
                  "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4",
                  "CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0",
                  "CONFIG_HOMEHUB_DMA_RESERVE_KB=64",

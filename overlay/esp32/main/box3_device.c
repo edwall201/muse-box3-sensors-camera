@@ -26,6 +26,9 @@ static const char s_guide[] =
     "camera.detect runs the Grove's own AI model instead and returns only labels, "
     "0-100 scores and box positions, no photo; use it first, as it is faster, to check "
     "whether anyone is there or how many people or other model classes are present. "
+#if CONFIG_HOMEHUB_BOX3_PRESENCE
+    "presence.read instantly says whether someone is there and since when (checked every 2 s). "
+#endif
     "The camera uses its own USB power and I2C on GPIO39 (SDA) and GPIO21 (SCL). "
     "There is no continuous camera stream. A missing camera returns an error.\n\n"
 #endif
@@ -81,6 +84,9 @@ bool box3_device_console_command(const char *line)
 #if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
     cJSON_AddBoolToObject(root, "camera.capture", true);
     cJSON_AddBoolToObject(root, "camera.detect", true);
+#endif
+#if CONFIG_HOMEHUB_BOX3_PRESENCE
+    cJSON_AddBoolToObject(root, "presence.read", true);
 #endif
 #if CONFIG_HOMEHUB_DHT_SENSOR
     cJSON *readings = dht_sensor_command();

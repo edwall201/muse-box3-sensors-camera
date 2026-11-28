@@ -34,6 +34,7 @@ typedef struct {
 #define ESP_ERR_INVALID_RESPONSE 0x108
 #define ESP_ERR_TIMEOUT 0x107
 #define ESP_ERR_NOT_ALLOWED 0x10C
+#define ESP_ERR_INVALID_STATE 0x103
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1
@@ -62,7 +63,7 @@ class GroveCameraTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             (out / "fakes.h").write_text(FAKES)
-            for name in ["esp_heap_caps.h", "esp_log.h", "esp_timer.h", "i2c_bus.h",
+            for name in ["esp_err.h", "esp_heap_caps.h", "esp_log.h", "esp_timer.h", "i2c_bus.h",
                          "freertos/FreeRTOS.h", "freertos/task.h", "freertos/idf_additions.h",
                          "mbedtls/base64.h"]:
                 p = out / name

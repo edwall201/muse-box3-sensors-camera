@@ -216,6 +216,36 @@ reset the Grove. In Muse, ask it to take a photo with this device's
 same payload as `camera.detect`, or an error. In Muse, ask whether anyone is
 in front of the device and whether it used `camera.detect`.
 
+#### Presence watch
+
+The optional `devices/sdkconfig.muse-espressif-box-3-presence` overlay
+(`CONFIG_HOMEHUB_BOX3_PRESENCE`) runs one detection every 2 seconds in a
+low-priority task, without the model description or a retry, and pauses
+during calls. Two checks in a row with an object scoring at least 75 mean
+someone arrived; 30 seconds without one, counted from the end of a call if
+one was on, mean they left. A failed check changes nothing; after three in a
+row the checks back off to 4, 8, 16, 32 and then 60 seconds, and return to
+2 seconds once the Grove answers. A check never waits for the camera: while
+a capture or detection holds it, that check is skipped. `camera.capture` and
+`camera.detect` wait up to 5 seconds for a check to finish (the detect
+timeout is 25 seconds for this).
+
+An arrival wakes the screen, or keeps it awake. With
+`CONFIG_HOMEHUB_BOX3_PRESENCE_GREET`, it then taps the call button's
+gesture to start a call, which opens with Muse's greeting
+(`CONFIG_MUSE_REALTIME_VOICE_GREETING`, on in the voice overlay). There is
+no call for the first arrival after start-up, within
+`CONFIG_HOMEHUB_BOX3_PRESENCE_GREET_COOLDOWN_S` (1800) of the last one, or
+while a call is on, the menu is open, Muse is not idle, or a call cannot
+start (`muse_voice_call_ready()`: offline, the tap would record a voice
+note instead); `link.presence`
+logs the reason.
+
+`presence.read` returns `camera` (`starting`, `ok`, `not answering` or
+`paused during a call`), `present` (null before the first check) and
+`arrived_s`, `last_seen_s` and `last_left_s` in seconds ago, null when
+unknown. `>presence` prints the same payload as `@presence`.
+
 References: [Grove circuit diagram](https://files.seeedstudio.com/wiki/grove-vision-ai-v2/Grove_Vision_AI_Module_V2_Circuit_Diagram.pdf),
 [Seeed SSCMA I2C implementation](https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA/blob/main/src/Seeed_Arduino_SSCMA.cpp),
 [SSCMA-Micro AT protocol](https://github.com/Seeed-Studio/SSCMA-Micro/blob/main/docs/protocol/at-protocol-en_US.md).

@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Follow Simulation</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --ink: #1b1f24; --muted: #5d6876; --line: #dce1e7;
+    --grid: #eceff3; --accent: #2563eb; --car: #0f766e; --person: #c2410c;
+    --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --wl: #2563eb; --wr: #a21caf; --pulse: #dbeafe;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1115; --panel: #161a20; --ink: #e5e8ec; --muted: #98a3af; --line: #29303a;
+      --grid: #1d232b; --accent: #60a5fa; --car: #2dd4bf; --person: #fb923c;
+      --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --wl: #60a5fa; --wr: #e879f9; --pulse: #1e3a5f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap;
+           padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  h2 { font-size: 13px; margin: 0 0 8px; font-weight: 650; color: var(--muted);
+       text-transform: uppercase; letter-spacing: .04em; }
+  .spacer { flex: 1; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.on { background: var(--accent); color: #fff; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  #conn { color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr); gap: 12px; padding: 12px 16px 24px; }
+  @media (max-width: 920px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .col { display: grid; gap: 12px; align-content: start; min-width: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+  canvas { display: block; width: 100%; }
+  #world { aspect-ratio: 5 / 4.4; touch-action: none; border-radius: 6px; }
+  #camview { aspect-ratio: 4 / 3; border-radius: 6px; }
+  .chart { height: 120px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 10px; }
+  .controls label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+  .note { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 4px; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
+  .stage { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 10px; padding: 8px 10px;
+           border: 1px solid var(--line); border-radius: 8px; transition: background .5s; }
+  .stage.pulse { background: var(--pulse); transition: none; }
+  .num { grid-row: span 2; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff;
+         display: grid; place-items: center; font-weight: 650; font-size: 13px; }
+  .sname { font-weight: 600; }
+  .sname small { color: var(--muted); font-weight: 400; }
+  .vals { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--ink); overflow-wrap: anywhere; }
+  .link { text-align: center; color: var(--muted); font-size: 12px; padding: 2px 0; }
+  .bars { display: grid; grid-template-columns: 18px minmax(0, 1fr) 72px; gap: 4px 8px; align-items: center; margin-top: 4px; }
+  .bar { position: relative; height: 10px; background: var(--grid); border-radius: 5px; }
+  .bar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+  .fill { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
+  #log { font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; height: 220px; overflow: auto;
+         white-space: pre; color: var(--muted); }
+  #log .rx { color: var(--accent); } #log .tx { color: var(--car); } #log .err { color: var(--bad); }
+  .state { font-weight: 650; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BOX-3 Person-Following Simulation</h1>
+  <div class="seg" role="group" aria-label="Input source">
+    <button id="mode-live" disabled>Live: BOX-3 camera</button>
+    <button id="mode-demo" class="on">Demo: drag the person</button>
+  </div>
+  <span id="conn"><span class="dot"></span>Checking for bridge…</span>
+  <span class="spacer"></span>
+</header>
+
+<main>
+  <div class="col">
+    <section class="panel">
+      <h2>Top view: virtual wheeled chassis</h2>
+      <canvas id="world"></canvas>
+      <div class="controls">
+        <button id="reset">Reset car</button>
+        <button id="calib" title="Stand or sit 1.0 m from the camera, then press">Calibrate distance at 1.0 m</button>
+        <button id="csv">Download CSV</button>
+        <label id="walk-wrap"><input type="checkbox" id="walk"> Person walks by itself</label>
+        <label><input type="checkbox" id="flip"> Flip left/right</label>
+      </div>
+      <p class="note" id="world-note"></p>
+    </section>
+    <section class="panel">
+      <h2>Telemetry (last 30 s)</h2>
+      <div class="legend">
+        <span><span class="sw" style="background:var(--person)"></span>Distance to person (m)</span>
+        <span><span class="sw" style="background:var(--accent)"></span>Target 1.0 m</span>
+        <span><span class="sw" style="background:var(--muted)"></span>Limit 1.5 m</span>
+      </div>
+      <canvas id="chart-dist" class="chart"></canvas>
+      <div class="legend" style="margin-top:10px">
+        <span><span class="sw" style="background:var(--wl)"></span>Left wheel PWM (%)</span>
+        <span><span class="sw" style="background:var(--wr)"></span>Right wheel PWM (%)</span>
+      </div>
+      <canvas id="chart-pwm" class="chart"></canvas>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="panel">
+      <h2>Camera view (Grove Vision AI V2)</h2>
+      <canvas id="camview"></canvas>
+    </section>
+    <section class="panel">
+      <h2>Signal path</h2>
+      <div class="stage" id="st1">
+        <div class="num">1</div>
+        <div class="sname">Detection <small id="st1-src">BOX-3 camera.detect over USB</small></div>
+        <div class="vals" id="st1-v">waiting…</div>
+      </div>
+      <div class="link">↓ JSON: label, score, box x / y / w / h</div>
+      <div class="stage" id="st2">
+        <div class="num">2</div>
+        <div class="sname">Perception <small>box → bearing θ, distance d</small></div>
+        <div class="vals" id="st2-v">—</div>
+      </div>
+      <div class="link">↓ person position in the room</div>
+      <div class="stage" id="st3">
+        <div class="num">3</div>
+        <div class="sname">PID controller <small>heading + distance loops</small></div>
+        <div class="vals" id="st3-v">—</div>
+      </div>
+      <div class="link">↓ linear v, angular ω → differential drive</div>
+      <div class="stage" id="st4">
+        <div class="num">4</div>
+        <div class="sname">Motor driver <small>PWM duty (simulated chassis)</small></div>
+        <div class="bars">
+          <b>L</b><div class="bar"><div class="fill" id="bar-l"></div></div><span class="vals" id="pwm-l">0%</span>
+          <b>R</b><div class="bar"><div class="fill" id="bar-r"></div></div><span class="vals" id="pwm-r">0%</span>
+        </div>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Signal log</h2>
+      <div id="log"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+// ---- Parameters ---------------------------------------------------------
+const CFG = {
+  HFOV: 54 * Math.PI / 180,   // OV5647 standard lens, horizontal field of view
+  FACE_W: 0.15,               // typical face width (m), used until calibrated
+  TARGET: 1.0,                // distance the car keeps (m)
+  LIMIT: 1.5,                 // proposal requirement: stay within 1.5 m
+  TOO_CLOSE: 0.5,             // back off below this (m)
+  DEADBAND: 0.08,             // hold still within ±8 cm of the target
+  LOST_S: 1.2,                // no detection this long → stop
+  MIN_SCORE: 50,              // ignore weaker detections
+  WHEEL_BASE: 0.18,           // m
+  WHEEL_MAX: 0.8,             // wheel speed at 100% PWM (m/s)
+  V_MAX: 0.6, V_BACK: 0.25, W_MAX: 2.5,
+  ACCEL: 0.8, ANG_ACCEL: 5.0, // slew limits (m/s², rad/s²) for smooth motion
+  KP_D: 0.9, KI_D: 0.15,      // distance loop
+  KP_H: 2.2, KD_H: 0.2,       // heading loop
+  DEMO_HZ: 2.8, DEMO_LATENCY_S: 0.35,  // measured on the BOX-3: ~0.35 s per detection
+  VIEW: { x0: -2.5, x1: 2.5, y0: -1.0, y1: 3.4 },
+};
+const DEFAULT_K = CFG.FACE_W / (2 * Math.tan(CFG.HFOV / 2));  // distance = K / box width
+let K = DEFAULT_K;
+try { const k = parseFloat(localStorage.getItem("followK")); if (k > 0) K = k; } catch (e) {}
+
+// ---- State --------------------------------------------------------------
+const S = {
+  mode: "demo", userPicked: false,
+  bridge: { ok: false },
+  truth: { x: 0.5, y: 1.9 },      // demo only: where the person really is
+  est: null, lastSeen: -1e9, meas: null, boxes: [], bestBox: null,
+  detTimes: [], lastRtt: null, lastDetErr: null,
+  car: null, ctrl: null,
+  trail: [], hist: [], csv: [], t0: performance.now() / 1000,
+  lastLogTx: 0, lastState: "",
+};
+function resetCar() {
+  S.car = { x: 0, y: 0, th: Math.PI / 2 };
+  S.ctrl = { state: "WAIT", i: 0, prevBear: 0, wasSeen: false, v: 0, w: 0, vl: 0, vr: 0, pwmL: 0, pwmR: 0, bearing: null, dist: null };
+  S.trail = [];
+}
+resetCar();
+
+// ---- Helpers ------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const approach = (v, target, step) => v < target ? Math.min(target, v + step) : Math.max(target, v - step);
+const deg = (r) => r * 180 / Math.PI;
+const sgn = (v, d = 0) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d);
+const now = () => performance.now() / 1000;
+let C = {};
+function readColors() {
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ["bg", "panel", "ink", "muted", "line", "grid", "accent", "car", "person", "ok", "warn", "bad", "wl", "wr"])
+    C[k] = cs.getPropertyValue("--" + k).trim();
+}
+readColors();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", readColors);
+
+function pulse(id) {
+  const el = $(id); el.classList.add("pulse");
+  setTimeout(() => el.classList.remove("pulse"), 180);
+}
+const logLines = [];
+function log(kind, text) {
+  const d = new Date();
+  const ts = d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0");
+  logLines.push({ kind, text: ts + "  " + text });
+  if (logLines.length > 60) logLines.shift();
+  const el = $("log");
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  el.innerHTML = "";
+  for (const l of logLines) {
+    const s = document.createElement("div"); s.className = l.kind; s.textContent = l.text; el.appendChild(s);
+  }
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+
+// ---- Stage 1 + 2: detection → perception -------------------------------
+function onDetect(source, result, rttMs) {
+  const t = now();
+  S.detTimes.push(t); while (S.detTimes.length > 10) S.detTimes.shift();
+  S.lastRtt = rttMs;
+  pulse("st1");
+  if (!result || !result.ok) {
+    S.lastDetErr = (result && (result.error || (result.payload && result.payload.error))) || "detection failed";
+    S.boxes = []; S.bestBox = null;
+    log("err", "RX camera.detect  error: " + S.lastDetErr);
+    renderStage1(); return;
+  }
+  S.lastDetErr = null;
+  const p = result.payload || {};
+  const px = p.units === "pixels";
+  const flip = $("flip").checked;
+  S.boxes = (p.objects || []).filter((o) => o.w !== undefined).map((o) => {
+    let x = px ? o.x / 640 : o.x, y = px ? o.y / 480 : o.y, w = px ? o.w / 640 : o.w, h = px ? o.h / 480 : o.h;
+    if (flip) x = 1 - x;
+    return { label: o.label, score: o.score, x, y, w, h };
+  });
+  S.inferMs = p.inference_ms; S.model = p.model;
+  let best = null;
+  for (const b of S.boxes) if (b.score >= CFG.MIN_SCORE && (!best || b.score > best.score)) best = b;
+  S.bestBox = best;
+  renderStage1();
+  if (!best) {
+    log("rx", `RX camera.detect  count=${S.boxes.length}  no face ≥ ${CFG.MIN_SCORE}`);
+    return;
+  }
+  const bearing = (best.x - 0.5) * CFG.HFOV;               // + = person to the camera's right
+  const d = clamp(K / Math.max(best.w, 0.02), 0.25, 5);
+  const m = { x: d * Math.sin(bearing), y: d * Math.cos(bearing) };  // camera at origin, facing +y
+  const fresh = t - S.lastSeen > CFG.LOST_S || !S.est;
+  S.est = fresh ? m : { x: S.est.x + 0.6 * (m.x - S.est.x), y: S.est.y + 0.6 * (m.y - S.est.y) };
+  S.lastSeen = t;
+  S.meas = { bearing, d, w: best.w };
+  pulse("st2");
+  $("st2-v").textContent = `θ = ${sgn(deg(bearing), 1)}°   d = ${d.toFixed(2)} m   → room (${S.est.x.toFixed(2)}, ${S.est.y.toFixed(2)}) m`;
+  log("rx", `RX camera.detect  ${best.label} ${best.score}  x=${best.x.toFixed(2)} w=${best.w.toFixed(2)}` +
+            (rttMs != null ? `  (${rttMs} ms)` : ""));
+}
+function renderStage1() {
+  const ts = S.detTimes, hz = ts.length > 1 ? (ts.length - 1) / (ts[ts.length - 1] - ts[0]) : 0;
+  if (S.lastDetErr) { $("st1-v").textContent = "error: " + S.lastDetErr; return; }
+  const b = S.bestBox;
+  $("st1-v").textContent =
+    `${S.boxes.length} object(s)` + (b ? `  best: ${b.label} ${b.score}` : "") +
+    (S.inferMs != null ? `  · ${S.inferMs} ms on Grove` : "") +
+    (S.lastRtt != null ? `  · ${S.lastRtt} ms round trip` : "") +
+    `  · ${hz.toFixed(1)} Hz`;
+}
+
+// ---- Demo: synthesize camera.detect from the dragged person -------------
+let demoTimer = 0;
+function demoCamera(dt, t) {
+  if ($("walk").checked) {
+    // Mostly inside the camera's view; briefly leaves it at the near corners.
+    S.truth.x = 0.8 * Math.sin(0.22 * t);
+    S.truth.y = 2.1 + 0.6 * Math.sin(0.15 * t + 1);
+  }
+  demoTimer += dt;
+  if (demoTimer < 1 / CFG.DEMO_HZ) return;
+  demoTimer = 0;
+  const d = Math.hypot(S.truth.x, S.truth.y), bearing = Math.atan2(S.truth.x, S.truth.y);
+  const objects = [];
+  if (S.truth.y > 0.15 && Math.abs(bearing) < CFG.HFOV / 2 && d < 4.5) {
+    const w = (K / d) * (1 + (Math.random() - 0.5) * 0.08);
+    let x = 0.5 + bearing / CFG.HFOV + (Math.random() - 0.5) * 0.02;
+    if ($("flip").checked) x = 1 - x;
+    objects.push({ label: "face", score: 78 + Math.floor(Math.random() * 12),
+                   x, y: 0.42, w, h: Math.min(0.9, w * 1.6) });
+  }
+  const result = { ok: true, payload: { model: "simulated", count: objects.length, units: "fraction", objects, inference_ms: 20 } };
+  setTimeout(() => { if (S.mode === "demo") onDetect("demo", result, Math.round(CFG.DEMO_LATENCY_S * 1000)); },
+             CFG.DEMO_LATENCY_S * 1000);
+}
+
+// ---- Stage 3 + 4: PID controller → wheel PWM, chassis model -------------
+function control(dt, t) {
+  const c = S.car, k = S.ctrl;
+  let vCmd = 0, wCmd = 0, state;
+  const seen = S.est && t - S.lastSeen < CFG.LOST_S;
+  if (!seen) {
+    state = S.est ? "LOST" : "WAIT"; k.i = 0; k.wasSeen = false; k.bearing = null; k.dist = null;
+  } else {
+    const dx = S.est.x - c.x, dy = S.est.y - c.y;
+    const dist = Math.hypot(dx, dy), bear = wrap(Math.atan2(dy, dx) - c.th);
+    if (!k.wasSeen) { k.prevBear = bear; k.wasSeen = true; }
+    const dBear = clamp((bear - k.prevBear) / dt, -6, 6); k.prevBear = bear;
+    k.bearing = bear; k.dist = dist;
+    wCmd = clamp(CFG.KP_H * bear + CFG.KD_H * dBear, -CFG.W_MAX, CFG.W_MAX);
+    if (dist < CFG.TOO_CLOSE) {
+      state = "TOO CLOSE"; vCmd = -CFG.V_BACK; k.i = 0;
+    } else {
+      const e = dist - CFG.TARGET;
+      if (Math.abs(e) < CFG.DEADBAND) { state = "HOLD"; k.i *= 0.9; vCmd = 0; }
+      else {
+        state = "FOLLOW";
+        k.i = clamp(k.i + e * dt, -0.5, 0.5);
+        vCmd = clamp(CFG.KP_D * e + CFG.KI_D * k.i, -CFG.V_BACK, CFG.V_MAX);
+      }
+      vCmd *= Math.max(0, Math.cos(bear));   // turn toward the person before driving
+    }
+  }
+  k.v = approach(k.v, vCmd, CFG.ACCEL * dt);
+  k.w = approach(k.w, wCmd, CFG.ANG_ACCEL * dt);
+  let vl = k.v - k.w * CFG.WHEEL_BASE / 2, vr = k.v + k.w * CFG.WHEEL_BASE / 2;
+  const over = Math.max(1, Math.abs(vl) / CFG.WHEEL_MAX, Math.abs(vr) / CFG.WHEEL_MAX);
+  vl /= over; vr /= over;
+  k.vl = vl; k.vr = vr;
+  k.pwmL = Math.round(vl / CFG.WHEEL_MAX * 100);
+  k.pwmR = Math.round(vr / CFG.WHEEL_MAX * 100);
+  // Differential-drive kinematics with the wheel speeds actually commanded.
+  const v = (vl + vr) / 2, w = (vr - vl) / CFG.WHEEL_BASE;
+  c.th = wrap(c.th + w * dt);
+  c.x = clamp(c.x + v * Math.cos(c.th) * dt, CFG.VIEW.x0, CFG.VIEW.x1);
+  c.y = clamp(c.y + v * Math.sin(c.th) * dt, CFG.VIEW.y0, CFG.VIEW.y1);
+  k.state = state;
+  if (state !== S.lastState) { log("tx", `controller state → ${state}`); S.lastState = state; }
+  if (t - S.lastLogTx > 1) {
+    S.lastLogTx = t;
+    if (state !== "WAIT") log("tx", `TX motor  L=${sgn(k.pwmL)}%  R=${sgn(k.pwmR)}%  (v=${k.v.toFixed(2)} m/s, ω=${k.w.toFixed(2)} rad/s)`);
+  }
+}
+
+// ---- Recording ----------------------------------------------------------
+let lastRec = 0, lastHist = 0;
+function record(t) {
+  const rel = t - S.t0, k = S.ctrl, c = S.car;
+  if (t - lastHist >= 0.05) {
+    lastHist = t;
+    S.hist.push({ t, dist: k.dist, l: k.pwmL, r: k.pwmR });
+    while (S.hist.length && S.hist[0].t < t - 30) S.hist.shift();
+  }
+  if (t - lastRec >= 0.1) {
+    lastRec = t;
+    const tp = S.trail[S.trail.length - 1];
+    if (!tp || Math.hypot(tp.x - c.x, tp.y - c.y) > 0.01) { S.trail.push({ x: c.x, y: c.y }); if (S.trail.length > 600) S.trail.shift(); }
+    if (S.csv.length < 36000) S.csv.push([
+      rel.toFixed(2), S.mode, k.state, k.dist != null ? 1 : 0,
+      S.meas ? deg(S.meas.bearing).toFixed(1) : "", S.meas ? S.meas.d.toFixed(3) : "",
+      S.est ? S.est.x.toFixed(3) : "", S.est ? S.est.y.toFixed(3) : "",
+      k.dist != null ? k.dist.toFixed(3) : "",
+      c.x.toFixed(3), c.y.toFixed(3), deg(c.th).toFixed(1),
+      k.v.toFixed(3), k.w.toFixed(3), k.pwmL, k.pwmR]);
+  }
+}
+function downloadCsv() {
+  const head = "t_s,mode,state,person_tracked,meas_bearing_deg,meas_distance_m,person_x_m,person_y_m,car_to_person_m,car_x_m,car_y_m,car_heading_deg,v_mps,omega_radps,pwm_left_pct,pwm_right_pct";
+  const blob = new Blob([head + "\n" + S.csv.map((r) => r.join(",")).join("\n") + "\n"], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "follow-sim-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---- Drawing ------------------------------------------------------------
+function fit(canvas) {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { g, w, h };
+}
+let view = null;
+function drawWorld() {
+  const { g, w, h } = fit($("world")), V = CFG.VIEW;
+  const sc = Math.min(w / (V.x1 - V.x0), h / (V.y1 - V.y0));
+  const ox = w / 2 - ((V.x0 + V.x1) / 2) * sc, oy = h / 2 + ((V.y0 + V.y1) / 2) * sc;
+  view = { sc, ox, oy };
+  const X = (x) => ox + x * sc, Y = (y) => oy - y * sc;
+  g.fillStyle = C.panel; g.fillRect(0, 0, w, h);
+  // grid
+  g.lineWidth = 1; g.font = "11px system-ui, sans-serif"; g.fillStyle = C.muted;
+  for (let x = Math.ceil(V.x0 * 2) / 2; x <= V.x1; x += 0.5) {
+    g.strokeStyle = Number.isInteger(x) ? C.line : C.grid;
+    g.beginPath(); g.moveTo(X(x), Y(V.y0)); g.lineTo(X(x), Y(V.y1)); g.stroke();
+    if (Number.isInteger(x) && x !== 0) g.fillText(x + " m", X(x) + 3, Y(V.y0) - 4);
+  }
+  for (let y = Math.ceil(V.y0 * 2) / 2; y <= V.y1; y += 0.5) {
+    g.strokeStyle = Number.isInteger(y) ? C.line : C.grid;
+    g.beginPath(); g.moveTo(X(V.x0), Y(y)); g.lineTo(X(V.x1), Y(y)); g.stroke();
+    if (Number.isInteger(y) && y > 0) g.fillText(y + " m", X(V.x0) + 4, Y(y) - 3);
+  }
+  // camera field of view
+  const r = 4.2, a0 = Math.PI / 2 - CFG.HFOV / 2, a1 = Math.PI / 2 + CFG.HFOV / 2;
+  g.fillStyle = C.accent; g.globalAlpha = 0.07;
+  g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(r * Math.cos(a0)), Y(r * Math.sin(a0)));
+  g.lineTo(X(r * Math.cos(a1)), Y(r * Math.sin(a1))); g.closePath(); g.fill(); g.globalAlpha = 1;
+  g.fillStyle = C.ink; g.fillRect(X(0) - 9, Y(0) - 5, 18, 10);
+  g.fillStyle = C.muted; g.fillText("BOX-3 camera (fixed)", X(0) + 30, Y(0) + 4);
+  // demo: actual person
+  if (S.mode === "demo") {
+    g.strokeStyle = C.person; g.setLineDash([3, 3]); g.lineWidth = 1.5;
+    g.beginPath(); g.arc(X(S.truth.x), Y(S.truth.y), 0.2 * sc, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
+  }
+  // estimated person and the distance rings
+  const seen = S.est && now() - S.lastSeen < CFG.LOST_S;
+  if (S.est) {
+    const px = X(S.est.x), py = Y(S.est.y);
+    g.lineWidth = 1.5;
+    g.strokeStyle = C.accent; g.setLineDash([6, 4]);
+    g.beginPath(); g.arc(px, py, CFG.TARGET * sc, 0, 2 * Math.PI); g.stroke();
+    g.strokeStyle = C.muted; g.setLineDash([2, 4]);
+    g.beginPath(); g.arc(px, py, CFG.LIMIT * sc, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
+    g.globalAlpha = seen ? 1 : 0.35;
+    g.fillStyle = C.person; g.beginPath(); g.arc(px, py, 0.16 * sc, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = C.ink; g.fillText(seen ? "person (from camera)" : "person (lost)", px + 0.2 * sc, py - 0.2 * sc);
+    g.globalAlpha = 1;
+  }
+  // trail
+  if (S.trail.length > 1) {
+    g.strokeStyle = C.car; g.globalAlpha = 0.45; g.lineWidth = 2; g.beginPath();
+    S.trail.forEach((p, i) => (i ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(p.x), Y(p.y))));
+    g.lineTo(X(S.car.x), Y(S.car.y)); g.stroke(); g.globalAlpha = 1;
+  }
+  // line of sight
+  const c = S.car;
+  if (seen) {
+    g.strokeStyle = C.person; g.globalAlpha = 0.6; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(c.x), Y(c.y)); g.lineTo(X(S.est.x), Y(S.est.y)); g.stroke(); g.globalAlpha = 1;
+  }
+  // car
+  g.save(); g.translate(X(c.x), Y(c.y)); g.rotate(-c.th);
+  const L = 0.3 * sc, W = 0.22 * sc, wl = 0.11 * sc, ww = 0.05 * sc;
+  g.fillStyle = C.ink;
+  g.fillRect(-wl / 2, -W / 2 - ww, wl, ww); g.fillRect(-wl / 2, W / 2, wl, ww);
+  g.fillStyle = C.car; g.beginPath(); g.roundRect(-L / 2, -W / 2, L, W, 4); g.fill();
+  g.fillStyle = C.panel; g.beginPath(); g.moveTo(L / 2 - 2, 0); g.lineTo(L / 2 - 0.1 * sc, -0.06 * sc); g.lineTo(L / 2 - 0.1 * sc, 0.06 * sc); g.fill();
+  g.restore();
+  // state badge
+  const st = S.ctrl.state, col = { FOLLOW: C.ok, HOLD: C.accent, "TOO CLOSE": C.warn, LOST: C.bad, WAIT: C.muted }[st];
+  g.font = "600 13px system-ui, sans-serif";
+  const label = "Controller: " + st, tw = g.measureText(label).width;
+  g.fillStyle = C.panel; g.globalAlpha = 0.85; g.fillRect(8, 8, tw + 20, 24); g.globalAlpha = 1;
+  g.strokeStyle = col; g.lineWidth = 1.5; g.strokeRect(8, 8, tw + 20, 24);
+  g.fillStyle = col; g.fillText(label, 18, 25);
+}
+function drawCamera() {
+  const { g, w, h } = fit($("camview"));
+  g.fillStyle = C.grid; g.fillRect(0, 0, w, h);
+  g.strokeStyle = C.line; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(w / 2, 0); g.lineTo(w / 2, h); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+  g.font = "12px system-ui, sans-serif";
+  for (const b of S.boxes) {
+    const best = b === S.bestBox;
+    g.strokeStyle = best ? C.person : C.muted; g.lineWidth = best ? 2.5 : 1.5;
+    g.strokeRect((b.x - b.w / 2) * w, (b.y - b.h / 2) * h, b.w * w, b.h * h);
+    g.fillStyle = best ? C.person : C.muted;
+    g.fillText(`${b.label} ${b.score}`, (b.x - b.w / 2) * w + 2, (b.y - b.h / 2) * h - 4);
+  }
+  if (S.bestBox) {
+    const x = S.bestBox.x * w;
+    g.strokeStyle = C.accent; g.setLineDash([4, 3]); g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(w / 2, h - 14); g.lineTo(x, h - 14); g.stroke(); g.setLineDash([]);
+    g.fillStyle = C.accent; g.fillText(`offset ${sgn((S.bestBox.x - 0.5) * 100)}% → θ`, Math.min(x, w / 2) + 4, h - 20);
+  }
+  if (!S.boxes.length) { g.fillStyle = C.muted; g.fillText(S.lastDetErr ? "no frame" : "no face in view", 10, 20); }
+}
+function drawChart(id, series, lo, hi, lines) {
+  const { g, w, h } = fit($(id)), t1 = now(), t0 = t1 - 30;
+  const X = (t) => ((t - t0) / 30) * w, Y = (v) => h - 4 - ((v - lo) / (hi - lo)) * (h - 8);
+  g.fillStyle = C.panel; g.fillRect(0, 0, w, h);
+  g.font = "10px system-ui, sans-serif";
+  for (const ln of lines) {
+    g.strokeStyle = ln.color; g.lineWidth = 1; g.setLineDash(ln.dash || []);
+    g.beginPath(); g.moveTo(0, Y(ln.v)); g.lineTo(w, Y(ln.v)); g.stroke(); g.setLineDash([]);
+    g.fillStyle = C.muted; g.fillText(ln.label, 4, Y(ln.v) - 3);
+  }
+  for (const s of series) {
+    g.strokeStyle = s.color; g.lineWidth = 2; g.beginPath();
+    let pen = false;
+    for (const p of S.hist) {
+      const v = s.get(p);
+      if (v == null) { pen = false; continue; }
+      const x = X(p.t), y = Y(clamp(v, lo, hi));
+      pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true;
+    }
+    g.stroke();
+  }
+}
+function renderPanels() {
+  const k = S.ctrl;
+  $("st3-v").innerHTML = "";
+  const s = document.createElement("span"); s.className = "state"; s.textContent = k.state; $("st3-v").appendChild(s);
+  $("st3-v").appendChild(document.createTextNode(
+    (k.dist != null ? `   e_d = ${sgn(k.dist - CFG.TARGET, 2)} m   e_θ = ${sgn(deg(k.bearing), 1)}°` : "") +
+    `\nv = ${sgn(k.v, 2)} m/s   ω = ${sgn(k.w, 2)} rad/s`));
+  for (const [side, pwm] of [["l", k.pwmL], ["r", k.pwmR]]) {
+    const f = $("bar-" + side), pct = clamp(pwm, -100, 100) / 2;
+    f.style.left = (pct >= 0 ? 50 : 50 + pct) + "%"; f.style.width = Math.abs(pct) + "%";
+    f.style.background = side === "l" ? "var(--wl)" : "var(--wr)";
+    $("pwm-" + side).textContent = `${sgn(pwm)}% ${pwm > 0 ? "FWD" : pwm < 0 ? "REV" : "   "}`;
+  }
+  if (!S.est && S.mode === "demo") $("st2-v").textContent = "—";
+}
+
+// ---- Main loop ----------------------------------------------------------
+let last = now(), panelTick = 0;
+function frame() {
+  const t = now(), dt = clamp(t - last, 0.001, 0.05); last = t;
+  if (S.mode === "demo") demoCamera(dt, t);
+  control(dt, t);
+  record(t);
+  drawWorld(); drawCamera();
+  drawChart("chart-dist", [{ color: C.person, get: (p) => p.dist }], 0, 3,
+            [{ v: CFG.TARGET, color: C.accent, dash: [6, 4], label: "1.0 m" }, { v: CFG.LIMIT, color: C.muted, dash: [2, 4], label: "1.5 m" }]);
+  drawChart("chart-pwm", [{ color: C.wl, get: (p) => p.l }, { color: C.wr, get: (p) => p.r }], -100, 100,
+            [{ v: 0, color: C.line, label: "0%" }]);
+  if ((panelTick += dt) > 0.1) { panelTick = 0; renderPanels(); }
+  nextFrame(frame);
+}
+// ?timer drives the loop with timers, for headless browsers that never paint.
+const nextFrame = new URLSearchParams(location.search).has("timer")
+  ? (f) => setTimeout(f, 16) : (f) => requestAnimationFrame(f);
+
+// ---- Modes, bridge, input -----------------------------------------------
+function setMode(m, byUser) {
+  if (byUser) S.userPicked = true;
+  if (m === S.mode) return;
+  S.mode = m;
+  $("mode-live").classList.toggle("on", m === "live");
+  $("mode-demo").classList.toggle("on", m === "demo");
+  $("walk-wrap").style.display = m === "demo" ? "" : "none";
+  $("st1-src").textContent = m === "live" ? `BOX-3 camera.detect over USB${S.bridge.port ? " (" + S.bridge.port + ")" : ""}` : "simulated camera.detect (demo)";
+  S.est = null; S.meas = null; S.lastSeen = -1e9; S.boxes = []; S.bestBox = null; S.detTimes = [];
+  $("st1-v").textContent = "waiting…"; $("st2-v").textContent = "—";
+  resetCar();
+  updateNote();
+  log("tx", m === "live" ? "source → live BOX-3 camera" : "source → demo (drag the person)");
+}
+function updateNote() {
+  $("world-note").textContent = S.mode === "live"
+    ? "The BOX-3 stays on the desk, so its camera places the person in the room; the virtual car starts at the camera and steers to keep 1.0 m from that position. Distance comes from the face box width (calibrate once); on the real chassis the VL53L0X ToF sensor would measure it."
+    : "Drag anywhere on the map to move the person (dashed circle). The page turns that position into the same camera.detect boxes the BOX-3 sends, about 3 per second with 0.35 s delay, and the controller only sees those boxes.";
+}
+function setBridge(st) {
+  S.bridge = st;
+  const ok = !!st.ok;
+  $("conn").innerHTML = "";
+  const dot = document.createElement("span"); dot.className = "dot " + (ok ? "ok" : "bad"); $("conn").appendChild(dot);
+  $("conn").appendChild(document.createTextNode(ok ? `Bridge connected to BOX-3 on ${st.port}` : `Live unavailable: ${st.error || "bridge not running"}`));
+  $("mode-live").disabled = !ok;
+  if (ok && !S.userPicked) setMode("live");
+  if (!ok && S.mode === "live") setMode("demo");
+  if (ok && S.mode === "live") $("st1-src").textContent = `BOX-3 camera.detect over USB (${st.port})`;
+}
+function connectBridge() {
+  if (!/^https?:$/.test(location.protocol)) { setBridge({ ok: false, error: "open the page through bridge.py" }); return; }
+  const es = new EventSource("events");
+  es.onmessage = (e) => {
+    let ev; try { ev = JSON.parse(e.data); } catch (err) { return; }
+    if (ev.type === "status") setBridge(ev);
+    else if (ev.type === "detect" && S.mode === "live") onDetect("box3", ev.result, ev.rtt_ms);
+  };
+  es.onerror = () => { if (S.bridge.ok || S.bridge.error !== "bridge not running") setBridge({ ok: false, error: "bridge not running" }); };
+}
+
+$("mode-live").onclick = () => setMode("live", true);
+$("mode-demo").onclick = () => setMode("demo", true);
+$("reset").onclick = () => { resetCar(); log("tx", "car reset to the camera"); };
+$("csv").onclick = downloadCsv;
+$("calib").onclick = () => {
+  if (!S.bestBox || now() - S.lastSeen > CFG.LOST_S) { log("err", "calibration needs a face in view"); return; }
+  K = 1.0 * S.bestBox.w;
+  try { localStorage.setItem("followK", String(K)); } catch (e) {}
+  S.est = null; S.lastSeen = -1e9;
+  log("tx", `calibrated: face width ${S.bestBox.w.toFixed(3)} of the frame = 1.0 m`);
+};
+$("calib").ondblclick = () => {
+  K = DEFAULT_K; try { localStorage.removeItem("followK"); } catch (e) {}
+  log("tx", "calibration reset to the default face width");
+};
+const world = $("world");
+function dragTo(e) {
+  if (S.mode !== "demo" || !view) return;
+  const r = world.getBoundingClientRect();
+  S.truth.x = clamp((e.clientX - r.left - view.ox) / view.sc, CFG.VIEW.x0, CFG.VIEW.x1);
+  S.truth.y = clamp((view.oy - (e.clientY - r.top)) / view.sc, 0.2, CFG.VIEW.y1);
+  $("walk").checked = false;
+}
+let dragging = false;
+world.addEventListener("pointerdown", (e) => { dragging = true; world.setPointerCapture(e.pointerId); dragTo(e); });
+world.addEventListener("pointermove", (e) => { if (dragging) dragTo(e); });
+world.addEventListener("pointerup", () => { dragging = false; });
+world.addEventListener("pointercancel", () => { dragging = false; });
+
+if (new URLSearchParams(location.search).has("walk")) $("walk").checked = true;
+updateNote();
+log("tx", "simulation started");
+connectBridge();
+nextFrame(frame);
+</script>
+</body>
+</html>

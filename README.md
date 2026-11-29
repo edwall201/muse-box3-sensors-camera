@@ -211,7 +211,7 @@ python simulation/bridge.py          # or --port COM3
 # then open http://127.0.0.1:8765/
 ```
 
-The bridge needs `pyserial`, finds the BOX-3's USB port by Espressif's vendor ID, and runs `>camera_detect` back to back, about 2.7 times a second, only while the page is open. Presence checks share the camera meanwhile, so a greeting may wait until the page is closed.
+The bridge needs `pyserial`, finds the BOX-3's USB port by Espressif's vendor ID, and runs `>camera_detect` back to back, about twice a second (0.5 s per round trip), only while the page is open. Boxes scoring under 60, the firmware's presence threshold, are ignored. Presence checks share the camera meanwhile, so a greeting may wait until the page is closed.
 
 Distance comes from the width of the face box: sit 1.0 m from the camera and press **Calibrate distance at 1.0 m** once (double-click it to reset). On the chassis the VL53L0X time-of-flight sensor would measure it instead. The BOX-3 stays on the desk, so the camera places the person in the room and the virtual car starts at the camera and follows that position. **Flip left/right** mirrors the boxes if the car turns the wrong way.
 

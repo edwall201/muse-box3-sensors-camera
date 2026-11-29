@@ -162,14 +162,14 @@ const CFG = {
   TOO_CLOSE: 0.5,             // back off below this (m)
   DEADBAND: 0.08,             // hold still within ±8 cm of the target
   LOST_S: 1.2,                // no detection this long → stop
-  MIN_SCORE: 50,              // ignore weaker detections
+  MIN_SCORE: 60,              // ignore weaker detections (the firmware's presence threshold)
   WHEEL_BASE: 0.18,           // m
   WHEEL_MAX: 0.8,             // wheel speed at 100% PWM (m/s)
   V_MAX: 0.6, V_BACK: 0.25, W_MAX: 2.5,
   ACCEL: 0.8, ANG_ACCEL: 5.0, // slew limits (m/s², rad/s²) for smooth motion
   KP_D: 0.9, KI_D: 0.15,      // distance loop
   KP_H: 2.2, KD_H: 0.2,       // heading loop
-  DEMO_HZ: 2.8, DEMO_LATENCY_S: 0.35,  // measured on the BOX-3: ~0.35 s per detection
+  DEMO_HZ: 1.8, DEMO_LATENCY_S: 0.5,   // measured through the bridge: ~0.5 s per detection
   VIEW: { x0: -2.5, x1: 2.5, y0: -1.0, y1: 3.4 },
 };
 const DEFAULT_K = CFG.FACE_W / (2 * Math.tan(CFG.HFOV / 2));  // distance = K / box width
@@ -567,7 +567,7 @@ function setMode(m, byUser) {
 function updateNote() {
   $("world-note").textContent = S.mode === "live"
     ? "The BOX-3 stays on the desk, so its camera places the person in the room; the virtual car starts at the camera and steers to keep 1.0 m from that position. Distance comes from the face box width (calibrate once); on the real chassis the VL53L0X ToF sensor would measure it."
-    : "Drag anywhere on the map to move the person (dashed circle). The page turns that position into the same camera.detect boxes the BOX-3 sends, about 3 per second with 0.35 s delay, and the controller only sees those boxes.";
+    : "Drag anywhere on the map to move the person (dashed circle). The page turns that position into the same camera.detect boxes the BOX-3 sends, about 2 per second with 0.5 s delay, and the controller only sees those boxes.";
 }
 function setBridge(st) {
   S.bridge = st;

@@ -200,6 +200,23 @@ To train a different word, change `target_word`, run the cells in order, and rep
 - **`audiomentations` was pinned too old.** `piper-sample-generator` requires 0.33.0, which lacks the `AddColorNoise` microWakeWord uses. After generating the samples, upgrading to 0.43.1 and restarting fixes it; pip's conflict warning can be ignored.
 - **Validation ran out of RAM.** At step 500 the first validation loads `validation_ambient` all at once: the dinner-party recordings split into a window every 100 ms, 116,022 windows or 3.8 GB of float32. Free Colab (about 12 GB) killed the process, which showed only as `^C`. Trimming each recording to fit 1 GB, and keeping the full set aside as `*_mmap_full`, let all 10,000 steps finish.
 
+## Person-following simulation
+
+The proposal's wheeled chassis has not arrived, so `simulation/` shows the person-following controller on a virtual chassis, driven by the BOX-3's real detections. Only the chassis is simulated: each `camera.detect` result travels over USB to the page, becomes a bearing and distance, goes through a heading and a distance PID loop, and ends as left and right wheel PWM duty for a differential-drive model. The page shows every stage of that signal path, the camera's boxes, a top view of the car keeping 1.0 m from the person (within the proposal's 1.5 m), and 30 s of distance and PWM telemetry, which **Download CSV** saves for the report.
+
+With the BOX-3 on USB, start the bridge and open the page:
+
+```sh
+python simulation/bridge.py          # or --port COM3
+# then open http://127.0.0.1:8765/
+```
+
+The bridge needs `pyserial`, finds the BOX-3's USB port by Espressif's vendor ID, and runs `>camera_detect` back to back, about 2.7 times a second, only while the page is open. Presence checks share the camera meanwhile, so a greeting may wait until the page is closed.
+
+Distance comes from the width of the face box: sit 1.0 m from the camera and press **Calibrate distance at 1.0 m** once (double-click it to reset). On the chassis the VL53L0X time-of-flight sensor would measure it instead. The BOX-3 stays on the desk, so the camera places the person in the room and the virtual car starts at the camera and follows that position. **Flip left/right** mirrors the boxes if the car turns the wrong way.
+
+Without the BOX-3, open `simulation/index.html` directly, or pick **Demo**: drag on the map to move the person, or tick **Person walks by itself**. The page turns the person's position into the same detection boxes, at the BOX-3's measured rate and delay, and the controller sees only those.
+
 ## Memory and connection fixes
 
 The following upstream fixes are applied on top of the pinned SDK version; the source commit is recorded in `upstream.json`:
@@ -218,6 +235,7 @@ If you have an older `.sdk/`, preserve your local changes first, move the folder
 - `overlay/`: BOX-3 feature code, configuration, tests and the hardware guide.
 - `patches/sdk-integration.patch`: integration changes for the pinned SDK version.
 - `scripts/`: prepare, build, flash and check tools.
+- `simulation/`: the person-following simulation page and its USB bridge.
 - `training/`: the Colab notebook that trained the "Hey Muse" model.
 - `upstream.json`: the Muse SDK source, version and ESP-IDF version.
 

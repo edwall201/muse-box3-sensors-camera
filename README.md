@@ -217,6 +217,8 @@ Distance comes from the width of the face box: sit 1.0 m from the camera and pre
 
 Without the BOX-3, open `simulation/index.html` directly, or pick **Demo**: drag on the map to move the person, or tick **Person walks by itself**. The page turns the person's position into the same detection boxes, at the BOX-3's measured rate and delay, and the controller sees only those.
 
+**Remote control** switches the car from following to manual driving: hold W A S D or the arrow keys, or the on-screen pad (touch works, and several buttons can be held at once); Space or ■ stops, and the speed slider scales the commands. They go through the same slew limits, differential-drive mix and PWM stage as the follow controller, so the signal path, the telemetry and the CSV (column `drive`) show them the same way. The car stops as soon as nothing is held or the page loses focus, and driving forward is blocked while a tracked person is within 0.5 m in front (`GUARD`). Detections keep running meanwhile. **Auto: follow person** hands control back to the PID loops.
+
 ## Memory and connection fixes
 
 The following upstream fixes are applied on top of the pinned SDK version; the source commit is recorded in `upstream.json`:

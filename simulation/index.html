@@ -67,6 +67,19 @@
          white-space: pre; color: var(--muted); }
   #log .rx { color: var(--accent); } #log .tx { color: var(--car); } #log .err { color: var(--bad); }
   .state { font-weight: 650; }
+  .remote { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-top: 10px;
+            padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; }
+  .remote[hidden] { display: none; }
+  .dpad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); gap: 6px;
+          touch-action: none; user-select: none; -webkit-user-select: none; }
+  .dpad button { padding: 0; font-size: 20px; line-height: 1; }
+  .dpad button.held { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .dpad #pad-up { grid-area: 1 / 2; } .dpad #pad-left { grid-area: 2 / 1; } .dpad #pad-stop { grid-area: 2 / 2; }
+  .dpad #pad-right { grid-area: 2 / 3; } .dpad #pad-down { grid-area: 3 / 2; }
+  .remote-side { display: grid; gap: 8px; color: var(--muted); font-size: 12.5px; }
+  .remote-side label { display: inline-flex; gap: 8px; align-items: center; }
+  kbd { font: 11.5px ui-monospace, SFMono-Regular, Consolas, monospace; border: 1px solid var(--line);
+        border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--ink); }
 </style>
 </head>
 <body>
@@ -75,6 +88,10 @@
   <div class="seg" role="group" aria-label="Input source">
     <button id="mode-live" disabled>Live: BOX-3 camera</button>
     <button id="mode-demo" class="on">Demo: drag the person</button>
+  </div>
+  <div class="seg" role="group" aria-label="Drive">
+    <button id="drive-auto" class="on">Auto: follow person</button>
+    <button id="drive-remote">Remote control</button>
   </div>
   <span id="conn"><span class="dot"></span>Checking for bridge…</span>
   <span class="spacer"></span>
@@ -91,6 +108,20 @@
         <button id="csv">Download CSV</button>
         <label id="walk-wrap"><input type="checkbox" id="walk"> Person walks by itself</label>
         <label><input type="checkbox" id="flip"> Flip left/right</label>
+      </div>
+      <div class="remote" id="remote" hidden>
+        <div class="dpad" aria-label="Remote control pad">
+          <button id="pad-up" data-dir="up" title="Forward (W / ↑)">▲</button>
+          <button id="pad-left" data-dir="left" title="Turn left (A / ←)">◀</button>
+          <button id="pad-stop" title="Stop (Space)">■</button>
+          <button id="pad-right" data-dir="right" title="Turn right (D / →)">▶</button>
+          <button id="pad-down" data-dir="down" title="Reverse (S / ↓)">▼</button>
+        </div>
+        <div class="remote-side">
+          <label>Speed <input type="range" id="speed" min="20" max="100" step="10" value="60"> <span id="speed-v" class="vals">60%</span></label>
+          <span>Hold <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or the arrow keys, or the pad; <kbd>Space</kbd> stops.</span>
+          <span id="remote-cmd" class="vals">command: stop</span>
+        </div>
       </div>
       <p class="note" id="world-note"></p>
     </section>
@@ -131,7 +162,7 @@
       <div class="link">↓ person position in the room</div>
       <div class="stage" id="st3">
         <div class="num">3</div>
-        <div class="sname">PID controller <small>heading + distance loops</small></div>
+        <div class="sname" id="st3-name">PID controller <small>heading + distance loops</small></div>
         <div class="vals" id="st3-v">—</div>
       </div>
       <div class="link">↓ linear v, angular ω → differential drive</div>
@@ -178,7 +209,7 @@ try { const k = parseFloat(localStorage.getItem("followK")); if (k > 0) K = k; }
 
 // ---- State --------------------------------------------------------------
 const S = {
-  mode: "demo", userPicked: false,
+  mode: "demo", userPicked: false, drive: "auto",
   bridge: { ok: false },
   truth: { x: 0.5, y: 1.9 },      // demo only: where the person really is
   est: null, lastSeen: -1e9, meas: null, boxes: [], bestBox: null,
@@ -313,7 +344,18 @@ function control(dt, t) {
   const c = S.car, k = S.ctrl;
   let vCmd = 0, wCmd = 0, state;
   const seen = S.est && t - S.lastSeen < CFG.LOST_S;
-  if (!seen) {
+  if (S.drive === "remote") {
+    // Manual driving: the operator's command replaces the PID loops.
+    const r = remoteCommand();
+    vCmd = r.v; wCmd = r.w; state = "REMOTE";
+    k.i = 0; k.wasSeen = false; k.bearing = null; k.dist = null;
+    if (seen) {
+      const dx = S.est.x - c.x, dy = S.est.y - c.y;
+      k.dist = Math.hypot(dx, dy); k.bearing = wrap(Math.atan2(dy, dx) - c.th);
+      // Collision guard: no driving forward into a tracked person.
+      if (vCmd > 0 && k.dist < CFG.TOO_CLOSE && Math.abs(k.bearing) < Math.PI / 3) { vCmd = 0; state = "GUARD"; }
+    }
+  } else if (!seen) {
     state = S.est ? "LOST" : "WAIT"; k.i = 0; k.wasSeen = false; k.bearing = null; k.dist = null;
   } else {
     const dx = S.est.x - c.x, dy = S.est.y - c.y;
@@ -375,11 +417,11 @@ function record(t) {
       S.est ? S.est.x.toFixed(3) : "", S.est ? S.est.y.toFixed(3) : "",
       k.dist != null ? k.dist.toFixed(3) : "",
       c.x.toFixed(3), c.y.toFixed(3), deg(c.th).toFixed(1),
-      k.v.toFixed(3), k.w.toFixed(3), k.pwmL, k.pwmR]);
+      k.v.toFixed(3), k.w.toFixed(3), k.pwmL, k.pwmR, S.drive]);
   }
 }
 function downloadCsv() {
-  const head = "t_s,mode,state,person_tracked,meas_bearing_deg,meas_distance_m,person_x_m,person_y_m,car_to_person_m,car_x_m,car_y_m,car_heading_deg,v_mps,omega_radps,pwm_left_pct,pwm_right_pct";
+  const head = "t_s,mode,state,person_tracked,meas_bearing_deg,meas_distance_m,person_x_m,person_y_m,car_to_person_m,car_x_m,car_y_m,car_heading_deg,v_mps,omega_radps,pwm_left_pct,pwm_right_pct,drive";
   const blob = new Blob([head + "\n" + S.csv.map((r) => r.join(",")).join("\n") + "\n"], { type: "text/csv" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -464,7 +506,7 @@ function drawWorld() {
   g.fillStyle = C.panel; g.beginPath(); g.moveTo(L / 2 - 2, 0); g.lineTo(L / 2 - 0.1 * sc, -0.06 * sc); g.lineTo(L / 2 - 0.1 * sc, 0.06 * sc); g.fill();
   g.restore();
   // state badge
-  const st = S.ctrl.state, col = { FOLLOW: C.ok, HOLD: C.accent, "TOO CLOSE": C.warn, LOST: C.bad, WAIT: C.muted }[st];
+  const st = S.ctrl.state, col = { FOLLOW: C.ok, HOLD: C.accent, "TOO CLOSE": C.warn, LOST: C.bad, WAIT: C.muted, REMOTE: C.car, GUARD: C.warn }[st];
   g.font = "600 13px system-ui, sans-serif";
   const label = "Controller: " + st, tw = g.measureText(label).width;
   g.fillStyle = C.panel; g.globalAlpha = 0.85; g.fillRect(8, 8, tw + 20, 24); g.globalAlpha = 1;
@@ -518,9 +560,10 @@ function renderPanels() {
   const k = S.ctrl;
   $("st3-v").innerHTML = "";
   const s = document.createElement("span"); s.className = "state"; s.textContent = k.state; $("st3-v").appendChild(s);
-  $("st3-v").appendChild(document.createTextNode(
-    (k.dist != null ? `   e_d = ${sgn(k.dist - CFG.TARGET, 2)} m   e_θ = ${sgn(deg(k.bearing), 1)}°` : "") +
-    `\nv = ${sgn(k.v, 2)} m/s   ω = ${sgn(k.w, 2)} rad/s`));
+  const detail = S.drive === "remote"
+    ? `   ${remoteLabel()} at ${R.speed}%` + (k.dist != null ? `   person ${k.dist.toFixed(2)} m` : "")
+    : (k.dist != null ? `   e_d = ${sgn(k.dist - CFG.TARGET, 2)} m   e_θ = ${sgn(deg(k.bearing), 1)}°` : "");
+  $("st3-v").appendChild(document.createTextNode(detail + `\nv = ${sgn(k.v, 2)} m/s   ω = ${sgn(k.w, 2)} rad/s`));
   for (const [side, pwm] of [["l", k.pwmL], ["r", k.pwmR]]) {
     const f = $("bar-" + side), pct = clamp(pwm, -100, 100) / 2;
     f.style.left = (pct >= 0 ? 50 : 50 + pct) + "%"; f.style.width = Math.abs(pct) + "%";
@@ -549,6 +592,81 @@ function frame() {
 const nextFrame = new URLSearchParams(location.search).has("timer")
   ? (f) => setTimeout(f, 16) : (f) => requestAnimationFrame(f);
 
+// ---- Remote control -----------------------------------------------------
+// Directions held on the keyboard and on the pad (one entry per pointer).
+const R = { keys: new Set(), pads: new Map(), speed: 60, lastLabel: "stop" };
+const KEYMAP = { ArrowUp: "up", KeyW: "up", ArrowDown: "down", KeyS: "down",
+                 ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
+function held(dir) {
+  if (R.keys.has(dir)) return true;
+  for (const d of R.pads.values()) if (d === dir) return true;
+  return false;
+}
+function remoteCommand() {
+  const f = (held("up") ? 1 : 0) - (held("down") ? 1 : 0);
+  const turn = (held("left") ? 1 : 0) - (held("right") ? 1 : 0);   // + = counter-clockwise (left)
+  const s = R.speed / 100;
+  return { v: f > 0 ? s * CFG.V_MAX : f < 0 ? -s * CFG.V_MAX * 0.6 : 0, w: turn * s * CFG.W_MAX };
+}
+function remoteLabel() {
+  const parts = [];
+  if (held("up") && !held("down")) parts.push("forward");
+  if (held("down") && !held("up")) parts.push("reverse");
+  if (held("left") && !held("right")) parts.push("left");
+  if (held("right") && !held("left")) parts.push("right");
+  return parts.length ? parts.join(" + ") : "stop";
+}
+function remoteChanged() {
+  for (const b of document.querySelectorAll(".dpad button[data-dir]")) b.classList.toggle("held", held(b.dataset.dir));
+  const label = remoteLabel();
+  $("remote-cmd").textContent = "command: " + label;
+  if (label !== R.lastLabel) { R.lastLabel = label; if (S.drive === "remote") log("tx", "remote command → " + label); }
+}
+function remoteStop() { R.keys.clear(); R.pads.clear(); remoteChanged(); }
+function setDrive(m) {
+  if (m === S.drive) return;
+  S.drive = m;
+  $("drive-auto").classList.toggle("on", m === "auto");
+  $("drive-remote").classList.toggle("on", m === "remote");
+  $("remote").hidden = m !== "remote";
+  $("st3-name").innerHTML = m === "remote"
+    ? "Remote control <small>operator command + collision guard</small>"
+    : "PID controller <small>heading + distance loops</small>";
+  remoteStop();
+  S.ctrl.i = 0; S.ctrl.wasSeen = false;
+  updateNote();
+  log("tx", m === "remote" ? "drive → remote control" : "drive → auto follow");
+}
+window.addEventListener("keydown", (e) => {
+  if (S.drive !== "remote" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === "Space") { e.preventDefault(); remoteStop(); return; }
+  const dir = KEYMAP[e.code];
+  if (!dir) return;
+  e.preventDefault();   // keep the arrows from scrolling the page or moving the slider
+  if (!R.keys.has(dir)) { R.keys.add(dir); remoteChanged(); }
+});
+window.addEventListener("keyup", (e) => {
+  const dir = KEYMAP[e.code];
+  if (dir && R.keys.delete(dir)) remoteChanged();
+});
+window.addEventListener("blur", remoteStop);
+document.addEventListener("visibilitychange", () => { if (document.hidden) remoteStop(); });
+for (const b of document.querySelectorAll(".dpad button[data-dir]")) {
+  b.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); b.setPointerCapture(e.pointerId);
+    R.pads.set(e.pointerId, b.dataset.dir); remoteChanged();
+  });
+  const release = (e) => { if (R.pads.delete(e.pointerId)) remoteChanged(); };
+  b.addEventListener("pointerup", release);
+  b.addEventListener("pointercancel", release);
+  b.addEventListener("lostpointercapture", release);
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+$("pad-stop").onclick = remoteStop;
+$("speed").oninput = () => { R.speed = +$("speed").value; $("speed-v").textContent = R.speed + "%"; };
+$("drive-auto").onclick = () => setDrive("auto");
+$("drive-remote").onclick = () => setDrive("remote");
+
 // ---- Modes, bridge, input -----------------------------------------------
 function setMode(m, byUser) {
   if (byUser) S.userPicked = true;
@@ -565,6 +683,10 @@ function setMode(m, byUser) {
   log("tx", m === "live" ? "source → live BOX-3 camera" : "source → demo (drag the person)");
 }
 function updateNote() {
+  if (S.drive === "remote") {
+    $("world-note").textContent = "Remote control: the car drives only while a direction is held, through the same slew limits, differential drive and PWM as the follow controller. Releasing everything, Space or leaving the page stops it, and forward is blocked while a tracked person is within 0.5 m in front (GUARD). Detections keep running, so the person and the distance chart still update.";
+    return;
+  }
   $("world-note").textContent = S.mode === "live"
     ? "The BOX-3 stays on the desk, so its camera places the person in the room; the virtual car starts at the camera and steers to keep 1.0 m from that position. Distance comes from the face box width (calibrate once); on the real chassis the VL53L0X ToF sensor would measure it."
     : "Drag anywhere on the map to move the person (dashed circle). The page turns that position into the same camera.detect boxes the BOX-3 sends, about 2 per second with 0.5 s delay, and the controller only sees those boxes.";

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="BOX-3 Remote">
+<title>BOX-3 Remote</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --ink: #1b1f24; --muted: #5d6876; --line: #dce1e7; --grid: #eceff3;
+    --accent: #2563eb; --car: #0f766e; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --wl: #2563eb; --wr: #a21caf;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1115; --panel: #161a20; --ink: #e5e8ec; --muted: #98a3af; --line: #29303a; --grid: #1d232b;
+      --accent: #60a5fa; --car: #2dd4bf; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --wl: #60a5fa; --wr: #e879f9;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; gap: 12px; background: var(--bg); color: var(--ink);
+         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         padding: calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+         -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  #conn { font-size: 13px; color: var(--muted); text-align: right; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+           border-radius: 10px; padding: 10px 12px; cursor: pointer; touch-action: manipulation; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .status { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+            background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  #state { font-weight: 700; letter-spacing: .02em; }
+  #person { color: var(--muted); font-size: 13.5px; text-align: right; }
+  .padwrap { flex: 1; display: grid; place-items: center; position: relative; min-height: 0; }
+  .dpad { display: grid; grid-template-columns: repeat(3, min(26vw, 13vh, 110px));
+          grid-template-rows: repeat(3, min(26vw, 13vh, 110px)); gap: 10px; touch-action: none; transition: opacity .2s; }
+  .dpad button { padding: 0; font-size: 34px; line-height: 1; border-radius: 18px; touch-action: none; }
+  .dpad button.held { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #pad-up { grid-area: 1 / 2; } #pad-left { grid-area: 2 / 1; } #pad-stop { grid-area: 2 / 2; font-size: 26px; }
+  #pad-right { grid-area: 2 / 3; } #pad-down { grid-area: 3 / 2; }
+  .dpad.off { opacity: .3; }
+  #hint { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; color: var(--muted); font-size: 13.5px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .row label { color: var(--muted); font-size: 13.5px; }
+  input[type=range] { flex: 1; accent-color: var(--accent); }
+  .mono { font: 13px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  .bars { display: grid; grid-template-columns: 16px minmax(0, 1fr) 64px; gap: 6px 8px; align-items: center;
+          background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .bar { position: relative; height: 10px; background: var(--grid); border-radius: 5px; }
+  .bar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+  .fill { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
+  #vw { grid-column: 1 / -1; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="top">
+    <h1>BOX-3 Remote</h1>
+    <span id="conn"><span class="dot"></span>Connecting…</span>
+  </div>
+
+  <div class="seg" role="group" aria-label="Drive">
+    <button id="drive-auto">Auto: follow</button>
+    <button id="drive-remote">Remote control</button>
+  </div>
+
+  <div class="status">
+    <span id="state">—</span>
+    <span id="person"></span>
+  </div>
+
+  <div class="padwrap">
+    <div class="dpad off" id="dpad" aria-label="Remote control pad">
+      <button id="pad-up" data-dir="up" aria-label="Forward">▲</button>
+      <button id="pad-left" data-dir="left" aria-label="Turn left">◀</button>
+      <button id="pad-stop" aria-label="Stop">■</button>
+      <button id="pad-right" data-dir="right" aria-label="Turn right">▶</button>
+      <button id="pad-down" data-dir="down" aria-label="Reverse">▼</button>
+    </div>
+    <div id="hint"></div>
+  </div>
+
+  <div class="row">
+    <label for="speed">Speed</label>
+    <input type="range" id="speed" min="20" max="100" step="10" value="60">
+    <span id="speed-v" class="mono">60%</span>
+  </div>
+
+  <div class="bars">
+    <b>L</b><div class="bar"><div class="fill" id="bar-l"></div></div><span class="mono" id="pwm-l">0%</span>
+    <b>R</b><div class="bar"><div class="fill" id="bar-r"></div></div><span class="mono" id="pwm-r">0%</span>
+    <span class="mono" id="vw">v = 0.00 m/s   ω = 0.00 rad/s</span>
+  </div>
+
+  <button id="reset">Reset car</button>
+
+<script>
+"use strict";
+// Sends the held directions to bridge.py ten times a second; the simulation page
+// stops the car when these messages stop for 0.6 s. Each reply carries the page's state.
+const KEY = new URLSearchParams(location.search).get("key") || "";
+const SEND_MS = 100, STALE_S = 1.5;
+const $ = (id) => document.getElementById(id);
+const pads = new Map();           // pointerId → direction
+let speed = 60, pending = {}, tel = null, telAge = null, busy = false, again = false, problem = "";
+
+const dirs = () => [...new Set(pads.values())];
+const simReady = () => tel && telAge != null && telAge < STALE_S;
+const canDrive = () => simReady() && tel.drive === "remote";
+const sgn = (v, d = 0) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d);
+
+async function send() {
+  if (busy) { again = true; return; }
+  busy = true;
+  const body = { key: KEY, dirs: canDrive() ? dirs() : [], speed, ...pending };
+  pending = {};
+  try {
+    const r = await fetch("remote/cmd", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify(body), cache: "no-store" });
+    if (r.status === 403) problem = "Wrong key: open the link bridge.py printed";
+    else if (!r.ok) problem = "Bridge error " + r.status;
+    else { const j = await r.json(); tel = j.telemetry; telAge = j.age_s; problem = ""; }
+  } catch (e) {
+    problem = "No connection to bridge.py";
+  }
+  busy = false;
+  render();
+  if (again) { again = false; send(); }
+}
+
+function render() {
+  const conn = $("conn"); conn.innerHTML = "";
+  const dot = document.createElement("span");
+  const ok = !problem && simReady();
+  dot.className = "dot " + (ok ? "ok" : "bad"); conn.appendChild(dot);
+  conn.appendChild(document.createTextNode(problem || (simReady() ? "Connected" : "Open the simulation on the computer")));
+
+  const drive = simReady() ? tel.drive : null;
+  $("drive-auto").classList.toggle("on", drive === "auto");
+  $("drive-remote").classList.toggle("on", drive === "remote");
+  $("dpad").classList.toggle("off", !canDrive());
+  $("hint").textContent = !simReady() ? "" : canDrive() ? (tel.cmd && tel.cmd !== "stop" ? tel.cmd : "Hold an arrow to drive") : "Tap Remote control to drive";
+  for (const b of document.querySelectorAll(".dpad button[data-dir]")) b.classList.toggle("held", canDrive() && dirs().includes(b.dataset.dir));
+
+  const colors = { FOLLOW: "--ok", HOLD: "--accent", "TOO CLOSE": "--warn", LOST: "--bad", WAIT: "--muted", REMOTE: "--car", GUARD: "--warn" };
+  $("state").textContent = simReady() ? "Controller: " + tel.state : "—";
+  $("state").style.color = simReady() ? `var(${colors[tel.state] || "--ink"})` : "";
+  $("person").textContent = !simReady() ? "" : tel.dist != null ? `person ${tel.dist.toFixed(2)} m` : tel.tracked ? "person tracked" : "no person in view";
+
+  const l = simReady() ? tel.pwmL : 0, r = simReady() ? tel.pwmR : 0;
+  for (const [side, pwm] of [["l", l], ["r", r]]) {
+    const f = $("bar-" + side), pct = Math.max(-100, Math.min(100, pwm)) / 2;
+    f.style.left = (pct >= 0 ? 50 : 50 + pct) + "%"; f.style.width = Math.abs(pct) + "%";
+    f.style.background = side === "l" ? "var(--wl)" : "var(--wr)";
+    $("pwm-" + side).textContent = sgn(pwm) + "%";
+  }
+  $("vw").textContent = simReady() ? `v = ${sgn(tel.v, 2)} m/s   ω = ${sgn(tel.w, 2)} rad/s` : "v = 0.00 m/s   ω = 0.00 rad/s";
+}
+
+for (const b of document.querySelectorAll(".dpad button[data-dir]")) {
+  b.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (!canDrive()) { $("hint").animate([{ opacity: .2 }, { opacity: 1 }], 400); return; }
+    b.setPointerCapture(e.pointerId);
+    pads.set(e.pointerId, b.dataset.dir);
+    if (navigator.vibrate) navigator.vibrate(8);
+    render(); send();
+  });
+  const release = (e) => { if (pads.delete(e.pointerId)) { render(); send(); } };
+  b.addEventListener("pointerup", release);
+  b.addEventListener("pointercancel", release);
+  b.addEventListener("lostpointercapture", release);
+}
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+$("pad-stop").addEventListener("pointerdown", (e) => { e.preventDefault(); pads.clear(); render(); send(); });
+$("drive-auto").onclick = () => { pads.clear(); pending.drive = "auto"; send(); };
+$("drive-remote").onclick = () => { pending.drive = "remote"; send(); };
+$("reset").onclick = () => { pending.action = "reset"; send(); };
+$("speed").oninput = () => { speed = +$("speed").value; $("speed-v").textContent = speed + "%"; send(); };
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { pads.clear(); send(); }   // the page also stops sending, so the car stops
+});
+
+setInterval(() => { if (!document.hidden) send(); }, SEND_MS);
+render(); send();
+</script>
+</body>
+</html>

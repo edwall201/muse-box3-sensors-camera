@@ -11,12 +11,20 @@ page open, and pushes each result to the page as a Server-Sent Event.
 
 Polling stops while no page is connected, so the BOX-3's own presence checks
 run as usual. While the page is open the two share the camera.
+
+With --host 0.0.0.0 a phone on the same Wi-Fi can drive the simulated car:
+open the /remote?key=... address the bridge prints. Its commands reach the
+simulation page through the same event stream, and the page's telemetry goes
+back to the phone. --no-camera runs the bridge without the BOX-3, for the
+simulation's Demo mode.
 """
 
 import argparse
 import json
 import os
 import queue
+import secrets
+import socket
 import sys
 import threading
 import time
@@ -26,6 +34,38 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ESPRESSIF_VID = 0x303A
 REPLY_PREFIX = "@camera_detect "
 REPLY_TIMEOUT_S = 3.0
+DIRECTIONS = {"up", "down", "left", "right"}
+MAX_BODY = 4096
+
+
+class Telemetry:
+    """The simulation page's latest state, handed to the phone remote."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._data = None
+        self._t = 0.0
+
+    def put(self, data):
+        with self._lock:
+            self._data, self._t = data, time.monotonic()
+
+    def get(self):
+        with self._lock:
+            age = time.monotonic() - self._t if self._data is not None else None
+            return self._data, age
+
+
+def lan_address():
+    """The address other devices on the network reach this computer at."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))   # picks the outgoing interface; sends nothing
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
 
 
 class Hub:
@@ -146,24 +186,81 @@ def serial_loop(args, hub, stop):
         stop.wait(1)
 
 
-def make_handler(hub):
+def make_handler(hub, telemetry, remote):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):
             pass
 
+        def send_body(self, status, body, ctype):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_json(self, status, obj):
+            self.send_body(status, json.dumps(obj).encode(), "application/json")
+
+        def send_file(self, name):
+            with open(os.path.join(HERE, name), "rb") as f:
+                self.send_body(200, f.read(), "text/html; charset=utf-8")
+
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                with open(os.path.join(HERE, "index.html"), "rb") as f:
-                    body = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
+                self.send_file("index.html")
+            elif path in ("/remote", "/remote.html"):
+                self.send_file("remote.html")
+            elif path == "/remote-info":
+                # The phone address and key, only for a page open on this computer.
+                if self.client_address[0] not in ("127.0.0.1", "::1"):
+                    self.send_error(403)
+                else:
+                    self.send_json(200, remote)
             elif path == "/events":
                 self.stream()
+            else:
+                self.send_error(404)
+
+        def read_json(self):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = 0
+            if not 0 < n <= MAX_BODY:
+                return None
+            try:
+                data = json.loads(self.rfile.read(n))
+            except ValueError:
+                return None
+            return data if isinstance(data, dict) else None
+
+        def do_POST(self):
+            path = self.path.split("?", 1)[0]
+            data = self.read_json()
+            if data is None:
+                self.send_error(400)
+            elif path == "/telemetry":
+                telemetry.put(data)
+                self.send_json(200, {"ok": True})
+            elif path == "/remote/cmd":
+                if not secrets.compare_digest(str(data.get("key", "")), remote["key"]):
+                    self.send_json(403, {"ok": False, "error": "wrong key"})
+                    return
+                event = {"type": "remote",
+                         "dirs": [d for d in data.get("dirs", []) if d in DIRECTIONS][:4]}
+                speed = data.get("speed")
+                if isinstance(speed, (int, float)):
+                    event["speed"] = max(20, min(100, int(speed)))
+                if data.get("drive") in ("auto", "remote"):
+                    event["drive"] = data["drive"]
+                if data.get("action") == "reset":
+                    event["action"] = "reset"
+                hub.publish(event)
+                state, age = telemetry.get()
+                self.send_json(200, {"ok": True, "telemetry": state,
+                                     "age_s": None if age is None else round(age, 2)})
             else:
                 self.send_error(404)
 
@@ -195,19 +292,42 @@ def main():
     ap.add_argument("--http", type=int, default=8765, help="local web port (default 8765)")
     ap.add_argument("--host", default="127.0.0.1", help="address to serve on (default 127.0.0.1)")
     ap.add_argument("--gap", type=float, default=0.05, help="seconds between detections (default 0.05)")
+    ap.add_argument("--no-camera", action="store_true",
+                    help="run without the BOX-3 (Demo mode and the phone remote only)")
+    ap.add_argument("--key", help="phone remote key (default: a new random 4-digit key)")
     args = ap.parse_args()
-
-    try:
-        import serial  # noqa: F401
-    except ImportError:
-        sys.exit("bridge: pyserial is missing; install it with: python -m pip install pyserial")
 
     hub = Hub()
     stop = threading.Event()
-    threading.Thread(target=serial_loop, args=(args, hub, stop), daemon=True).start()
-    server = ThreadingHTTPServer((args.host, args.http), make_handler(hub))
+    if args.no_camera:
+        hub.publish({"type": "status", "ok": False, "error": "camera off (--no-camera)"})
+    else:
+        try:
+            import serial  # noqa: F401
+        except ImportError:
+            sys.exit("bridge: pyserial is missing; install it with: python -m pip install pyserial"
+                     " (or run with --no-camera for Demo mode)")
+        threading.Thread(target=serial_loop, args=(args, hub, stop), daemon=True).start()
+
+    lan = args.host not in ("127.0.0.1", "localhost", "::1")
+    phone_host = lan_address() if args.host in ("0.0.0.0", "", "::") else args.host
+    key = args.key or "%04d" % (1000 + secrets.randbelow(9000))
+    remote = {"key": key, "lan": lan,
+              "url": "http://%s:%d/remote?key=%s" % (phone_host, args.http, key)}
+    server = ThreadingHTTPServer((args.host, args.http), make_handler(hub, Telemetry(), remote))
     server.daemon_threads = True
-    print("bridge: open http://%s:%d/" % (args.host, args.http), flush=True)
+    print("bridge: open http://127.0.0.1:%d/" % args.http, flush=True)
+    if lan:
+        print("bridge: phone remote: %s" % remote["url"], flush=True)
+        try:
+            import qrcode   # optional: prints the phone address as a QR code
+            qr = qrcode.QRCode(border=1)
+            qr.add_data(remote["url"])
+            qr.print_ascii(invert=True)
+        except ImportError:
+            pass
+    else:
+        print("bridge: for a phone remote, restart with --host 0.0.0.0", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

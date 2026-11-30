@@ -219,6 +219,16 @@ Without the BOX-3, open `simulation/index.html` directly, or pick **Demo**: drag
 
 **Remote control** switches the car from following to manual driving: hold W A S D or the arrow keys, or the on-screen pad (touch works, and several buttons can be held at once); Space or ■ stops, and the speed slider scales the commands. They go through the same slew limits, differential-drive mix and PWM stage as the follow controller, so the signal path, the telemetry and the CSV (column `drive`) show them the same way. The car stops as soon as nothing is held or the page loses focus, and driving forward is blocked while a tracked person is within 0.5 m in front (`GUARD`). Detections keep running meanwhile. **Auto: follow person** hands control back to the PID loops.
 
+A phone can be the remote control while the page runs on the computer or projector. Start the bridge so the home network can reach it, then open the address it prints on a phone on the same Wi-Fi (the page also shows it under Remote control):
+
+```sh
+python simulation/bridge.py --host 0.0.0.0            # with the BOX-3
+python simulation/bridge.py --host 0.0.0.0 --no-camera   # Demo mode, no BOX-3
+# bridge: phone remote: http://192.168.1.20:8765/remote?key=4821
+```
+
+The phone page has the same pad, the Auto/Remote switch, speed and **Reset car**, and shows the controller state, the distance to the person and both wheels' PWM. It sends the held directions ten times a second; if they stop for 0.6 s (the page is closed, the screen locks or the Wi-Fi drops), the car stops and the log says so. Commands need the 4-digit key in the address, which is new each time the bridge starts unless you pass `--key`. With `qrcode` installed (`python -m pip install qrcode`), the bridge also prints the address as a QR code. The bridge serves plain HTTP: use it only on a network you trust.
+
 ## Memory and connection fixes
 
 The following upstream fixes are applied on top of the pinned SDK version; the source commit is recorded in `upstream.json`:
@@ -237,7 +247,7 @@ If you have an older `.sdk/`, preserve your local changes first, move the folder
 - `overlay/`: BOX-3 feature code, configuration, tests and the hardware guide.
 - `patches/sdk-integration.patch`: integration changes for the pinned SDK version.
 - `scripts/`: prepare, build, flash and check tools.
-- `simulation/`: the person-following simulation page and its USB bridge.
+- `simulation/`: the person-following simulation page, its phone remote and the USB bridge.
 - `training/`: the Colab notebook that trained the "Hey Muse" model.
 - `upstream.json`: the Muse SDK source, version and ESP-IDF version.
 

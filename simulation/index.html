@@ -121,6 +121,7 @@
           <label>Speed <input type="range" id="speed" min="20" max="100" step="10" value="60"> <span id="speed-v" class="vals">60%</span></label>
           <span>Hold <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or the arrow keys, or the pad; <kbd>Space</kbd> stops.</span>
           <span id="remote-cmd" class="vals">command: stop</span>
+          <span id="phone-link" class="vals" hidden></span>
         </div>
       </div>
       <p class="note" id="world-note"></p>
@@ -578,8 +579,10 @@ let last = now(), panelTick = 0;
 function frame() {
   const t = now(), dt = clamp(t - last, 0.001, 0.05); last = t;
   if (S.mode === "demo") demoCamera(dt, t);
+  phoneWatchdog(t);
   control(dt, t);
   record(t);
+  postTelemetry(t);
   drawWorld(); drawCamera();
   drawChart("chart-dist", [{ color: C.person, get: (p) => p.dist }], 0, 3,
             [{ v: CFG.TARGET, color: C.accent, dash: [6, 4], label: "1.0 m" }, { v: CFG.LIMIT, color: C.muted, dash: [2, 4], label: "1.5 m" }]);
@@ -594,11 +597,13 @@ const nextFrame = new URLSearchParams(location.search).has("timer")
 
 // ---- Remote control -----------------------------------------------------
 // Directions held on the keyboard and on the pad (one entry per pointer).
-const R = { keys: new Set(), pads: new Map(), speed: 60, lastLabel: "stop" };
+const R = { keys: new Set(), pads: new Map(), speed: 60, lastLabel: "stop",
+            phone: { active: false, dirs: new Set(), t: -1e9, speed: null } };
+const PHONE_TIMEOUT_S = 0.6;   // the phone sends every 0.1 s; silence this long stops the car
 const KEYMAP = { ArrowUp: "up", KeyW: "up", ArrowDown: "down", KeyS: "down",
                  ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
 function held(dir) {
-  if (R.keys.has(dir)) return true;
+  if (R.keys.has(dir) || R.phone.dirs.has(dir)) return true;
   for (const d of R.pads.values()) if (d === dir) return true;
   return false;
 }
@@ -622,7 +627,45 @@ function remoteChanged() {
   $("remote-cmd").textContent = "command: " + label;
   if (label !== R.lastLabel) { R.lastLabel = label; if (S.drive === "remote") log("tx", "remote command → " + label); }
 }
-function remoteStop() { R.keys.clear(); R.pads.clear(); remoteChanged(); }
+function remoteStop() { R.keys.clear(); R.pads.clear(); R.phone.dirs.clear(); remoteChanged(); }
+function setSpeed(v) { R.speed = v; $("speed").value = v; $("speed-v").textContent = v + "%"; }
+
+// ---- Phone remote (remote.html through bridge.py) -------------------------
+function onPhone(ev) {
+  if (!R.phone.active) { R.phone.active = true; log("rx", "phone remote connected"); }
+  R.phone.t = now();
+  if (ev.drive) setDrive(ev.drive);
+  if (ev.action === "reset") { resetCar(); log("rx", "car reset from the phone"); }
+  if (typeof ev.speed === "number" && ev.speed !== R.phone.speed) { R.phone.speed = ev.speed; setSpeed(ev.speed); }
+  const next = new Set(S.drive === "remote" ? ev.dirs || [] : []);
+  if ([...next].join() !== [...R.phone.dirs].join()) { R.phone.dirs = next; remoteChanged(); }
+}
+function phoneWatchdog(t) {
+  if (!R.phone.active || t - R.phone.t < PHONE_TIMEOUT_S) return;
+  const moving = R.phone.dirs.size > 0;
+  R.phone.active = false; R.phone.speed = null; R.phone.dirs.clear(); remoteChanged();
+  log(moving ? "err" : "tx", moving ? `phone remote: no signal for ${PHONE_TIMEOUT_S} s → stop` : "phone remote disconnected");
+}
+const SERVED = /^https?:$/.test(location.protocol);
+let telBusy = false, lastTel = 0;
+function postTelemetry(t) {
+  if (!SERVED || telBusy || t - lastTel < 0.2) return;
+  lastTel = t; telBusy = true;
+  const k = S.ctrl;
+  fetch("telemetry", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+    drive: S.drive, mode: S.mode, state: k.state, cmd: remoteLabel(), speed: R.speed,
+    pwmL: k.pwmL, pwmR: k.pwmR, v: +k.v.toFixed(2), w: +k.w.toFixed(2),
+    dist: k.dist != null ? +k.dist.toFixed(2) : null, tracked: !!(S.est && t - S.lastSeen < CFG.LOST_S) }) })
+    .catch(() => {}).finally(() => { telBusy = false; });
+}
+function showPhoneLink() {
+  if (!SERVED) return;
+  fetch("remote-info").then((r) => r.ok ? r.json() : null).then((info) => {
+    if (!info) return;
+    const el = $("phone-link"); el.hidden = false;
+    el.textContent = info.lan ? "Phone remote: " + info.url : "Phone remote: restart bridge.py with --host 0.0.0.0";
+  }).catch(() => {});
+}
 function setDrive(m) {
   if (m === S.drive) return;
   S.drive = m;
@@ -663,7 +706,7 @@ for (const b of document.querySelectorAll(".dpad button[data-dir]")) {
   b.addEventListener("contextmenu", (e) => e.preventDefault());
 }
 $("pad-stop").onclick = remoteStop;
-$("speed").oninput = () => { R.speed = +$("speed").value; $("speed-v").textContent = R.speed + "%"; };
+$("speed").oninput = () => setSpeed(+$("speed").value);
 $("drive-auto").onclick = () => setDrive("auto");
 $("drive-remote").onclick = () => setDrive("remote");
 
@@ -709,6 +752,7 @@ function connectBridge() {
     let ev; try { ev = JSON.parse(e.data); } catch (err) { return; }
     if (ev.type === "status") setBridge(ev);
     else if (ev.type === "detect" && S.mode === "live") onDetect("box3", ev.result, ev.rtt_ms);
+    else if (ev.type === "remote") onPhone(ev);
   };
   es.onerror = () => { if (S.bridge.ok || S.bridge.error !== "bridge not running") setBridge({ ok: false, error: "bridge not running" }); };
 }
@@ -744,6 +788,7 @@ world.addEventListener("pointercancel", () => { dragging = false; });
 
 if (new URLSearchParams(location.search).has("walk")) $("walk").checked = true;
 updateNote();
+showPhoneLink();
 log("tx", "simulation started");
 connectBridge();
 nextFrame(frame);

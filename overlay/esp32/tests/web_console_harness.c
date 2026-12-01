@@ -85,6 +85,14 @@ bool grove_camera_capture(char **jpeg_base64, const char **error) {
     *jpeg_base64 = malloc(9); memcpy(*jpeg_base64, "/9j/2Q==", 9); /* FF D8 FF D9 */
     return true;
 }
+static int detects, detect_fail;
+cJSON *grove_camera_detect(const char **error) {
+    detects++;
+    if (detect_fail) { *error = "Grove camera timed out; check its USB power and I2C wiring"; return NULL; }
+    return cJSON_Parse("{\"model\":\"Face Detection\",\"count\":1,\"units\":\"fraction\",\"objects\":"
+                       "[{\"label\":\"face\",\"score\":88,\"x\":0.42,\"y\":0.4,\"w\":0.12,\"h\":0.18}],"
+                       "\"inference_ms\":41}");
+}
 void *heap_caps_malloc(size_t n, unsigned caps) { assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)); return malloc(n); }
 cJSON *presence_status(void) { return cJSON_Parse("{\"camera\":\"ok\",\"present\":true,\"arrived_s\":12,\"events\":[]}"); }
 cJSON *dht_sensor_command(void) {
@@ -125,20 +133,21 @@ int main(void) {
     assert(web_console_console_command("web_password=correct-horse"));
     assert(starts == 1 && !strcmp(nvs_password, "correct-horse"));
     assert(started.stack_size == 8192 && started.task_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    assert(started.max_open_sockets == 3 && started.lru_purge_enable && route_count == 3);
+    assert(started.max_open_sockets == 3 && started.lru_purge_enable && route_count == 4);
+    assert(started.max_uri_handlers >= (unsigned)route_count);
     web_console_start();
     assert(starts == 1);   /* already running */
 
     /* Every route asks for the password. */
-    const char *uris[] = { "/", "/status", "/photo.jpg" };
+    const char *uris[] = { "/", "/status", "/photo.jpg", "/detect" };
     const char *auths[] = { NULL, "Bearer x", WRONG, LONGER, "Basic !!!!", "Basic Ym94Mw==" };
-    for (int u = 0; u < 3; u++) {
+    for (int u = 0; u < 4; u++) {
         for (unsigned a = 0; a < sizeof(auths) / sizeof(auths[0]); a++) {
             request(uris[u], auths[a]);
             assert(!strcmp(resp.status, "401 Unauthorized") && strstr(resp.auth_header, "Basic realm"));
         }
     }
-    assert(captures == 0);
+    assert(captures == 0 && detects == 0);
 
     request("/", GOOD);
     assert(!resp.status[0] && !strcmp(resp.type, "text/html; charset=utf-8") && !strcmp(resp.cache, "no-store"));
@@ -162,6 +171,24 @@ int main(void) {
     atomic_store(&s_photo_busy, true);   /* one photo at a time */
     request("/photo.jpg", GOOD);
     assert(!strcmp(resp.status, "503 Service Unavailable") && captures == 2);
+    atomic_store(&s_photo_busy, false);
+
+    /* Detections: the console's JSON shape, a 503 with the camera's reason, and
+     * no detection while a photo holds the camera. */
+    request("/detect", GOOD);
+    assert(detects == 1 && !resp.status[0] && !strcmp(resp.type, "application/json") && !strcmp(resp.cache, "no-store"));
+    cJSON *detect = cJSON_Parse((char *)resp.body);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(detect, "ok")));
+    cJSON *object = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(detect, "payload"), "objects"), 0);
+    assert(cJSON_GetObjectItem(object, "score")->valueint == 88 && cJSON_GetObjectItem(object, "x")->valuedouble == 0.42);
+    cJSON_Delete(detect);
+    detect_fail = 1;
+    request("/detect", GOOD);
+    assert(!strcmp(resp.status, "503 Service Unavailable") && strstr((char *)resp.body, "timed out") && detects == 2);
+    detect_fail = 0;
+    atomic_store(&s_photo_busy, true);
+    request("/detect", GOOD);
+    assert(!strcmp(resp.status, "503 Service Unavailable") && strstr((char *)resp.body, "photo") && detects == 2);
     atomic_store(&s_photo_busy, false);
 
     assert(web_console_console_command("web"));

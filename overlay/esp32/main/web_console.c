@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Home-network web page: photos, a near-live view, presence and sensors.
+// Home-network web page: photos, a near-live view, presence and sensors, and
+// detection results for the person-following simulation.
 #include "web_console.h"
 
 #include <stdatomic.h>
@@ -225,6 +226,33 @@ static esp_err_t photo_handler(httpd_req_t *req)
     return err;
 }
 
+/* One detection, results only, for simulation/bridge.py --box3: the same JSON
+ * as the >camera_detect console reply. It waits for a presence check that is
+ * using the camera rather than failing. */
+static esp_err_t detect_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) return deny(req);
+    if (atomic_load(&s_photo_busy)) return unavailable(req, "A photo is being taken");
+    const char *error = NULL;
+    cJSON *payload = grove_camera_detect(&error);
+    if (!payload) return unavailable(req, error ? error : "The camera did not answer");
+    cJSON *root = cJSON_CreateObject();
+    char *text = NULL;
+    if (root && cJSON_AddTrueToObject(root, "ok")) {
+        cJSON_AddItemToObject(root, "payload", payload);
+        payload = NULL;
+        text = cJSON_PrintUnformatted(root);
+    }
+    cJSON_Delete(payload);
+    cJSON_Delete(root);
+    if (!text) return unavailable(req, "out of memory");
+    no_store(req);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
+    free(text);
+    return err;
+}
+
 static bool start_server(void)
 {
     if (s_server) return true;
@@ -233,7 +261,7 @@ static bool start_server(void)
     config.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;   /* internal RAM is scarce */
     config.task_priority = 3;
     config.max_open_sockets = 3;
-    config.max_uri_handlers = 3;
+    config.max_uri_handlers = 4;
     config.lru_purge_enable = true;
     if (httpd_start(&s_server, &config) != ESP_OK) {
         s_server = NULL;
@@ -244,6 +272,7 @@ static bool start_server(void)
         { .uri = "/", .method = HTTP_GET, .handler = page_handler },
         { .uri = "/status", .method = HTTP_GET, .handler = status_handler },
         { .uri = "/photo.jpg", .method = HTTP_GET, .handler = photo_handler },
+        { .uri = "/detect", .method = HTTP_GET, .handler = detect_handler },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(s_server, &routes[i]);

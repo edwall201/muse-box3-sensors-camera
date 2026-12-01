@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Home-network web page: password, routes, photos, status and the console."""
+"""Home-network web page: password, routes, photos, status, detections and the console."""
 from pathlib import Path
 import os
 import shlex
@@ -58,6 +58,8 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *va
 esp_err_t httpd_resp_send(httpd_req_t *req, const char *buf, ssize_t len);
 int mbedtls_base64_decode(unsigned char *, size_t, size_t *, const unsigned char *, size_t);
 bool grove_camera_capture(char **jpeg_base64, const char **error);
+#include "cJSON.h"
+cJSON *grove_camera_detect(const char **error);
 void *heap_caps_malloc(size_t, unsigned);
 esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key);
 esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *info);

@@ -718,7 +718,7 @@ function setMode(m, byUser) {
   $("mode-live").classList.toggle("on", m === "live");
   $("mode-demo").classList.toggle("on", m === "demo");
   $("walk-wrap").style.display = m === "demo" ? "" : "none";
-  $("st1-src").textContent = m === "live" ? `BOX-3 camera.detect over USB${S.bridge.port ? " (" + S.bridge.port + ")" : ""}` : "simulated camera.detect (demo)";
+  $("st1-src").textContent = m === "live" ? liveSource() : "simulated camera.detect (demo)";
   S.est = null; S.meas = null; S.lastSeen = -1e9; S.boxes = []; S.bestBox = null; S.detTimes = [];
   $("st1-v").textContent = "waiting…"; $("st2-v").textContent = "—";
   resetCar();
@@ -743,7 +743,13 @@ function setBridge(st) {
   $("mode-live").disabled = !ok;
   if (ok && !S.userPicked) setMode("live");
   if (!ok && S.mode === "live") setMode("demo");
-  if (ok && S.mode === "live") $("st1-src").textContent = `BOX-3 camera.detect over USB (${st.port})`;
+  if (ok && S.mode === "live") $("st1-src").textContent = liveSource();
+}
+// bridge.py reports a serial port for USB, or "Wi-Fi <address>" with --box3.
+function liveSource() {
+  const port = S.bridge.port || "";
+  if (/^Wi-Fi /.test(port)) return `BOX-3 camera.detect over ${port}`;
+  return `BOX-3 camera.detect over USB${port ? " (" + port + ")" : ""}`;
 }
 function connectBridge() {
   if (!/^https?:$/.test(location.protocol)) { setBridge({ ok: false, error: "open the page through bridge.py" }); return; }

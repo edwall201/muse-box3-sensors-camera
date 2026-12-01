@@ -144,7 +144,7 @@ The BOX-3 can serve a small page to a phone or computer on the same Wi-Fi: a pho
 @web {"running":true,"url":"http://192.168.1.50/","user":"box3"}
 ```
 
-The password is kept in NVS; `>web_password=` with nothing after it turns the page off. A photo takes about 3-4 s over I²C, so Live shows one photo after another rather than video, and presence checks pause while it runs. There is no mDNS name, so give the BOX-3 a fixed address in your router to keep the bookmark working. The page is plain HTTP: the password and photos cross your network unencrypted, so use it only on a network you trust, and reach it from outside through a VPN to your home network rather than a port forward.
+`GET /detect` returns one detection result as JSON for the person-following simulation's bridge (see [Without the USB cable](#without-the-usb-cable)). The password is kept in NVS; `>web_password=` with nothing after it turns the page off. A photo takes about 3-4 s over I²C, so Live shows one photo after another rather than video, and presence checks pause while it runs. There is no mDNS name, so give the BOX-3 a fixed address in your router to keep the bookmark working. The page is plain HTTP: the password and photos cross your network unencrypted, so use it only on a network you trust, and reach it from outside through a VPN to your home network rather than a port forward.
 
 ## "Hey Muse" wake word
 
@@ -212,6 +212,17 @@ python simulation/bridge.py          # or --port COM3
 ```
 
 The bridge needs `pyserial`, finds the BOX-3's USB port by Espressif's vendor ID, and runs `>camera_detect` back to back, about twice a second (0.5 s per round trip), only while the page is open. Boxes scoring under 60, the firmware's presence threshold, are ignored. Presence checks share the camera meanwhile, so a greeting may wait until the page is closed.
+
+### Without the USB cable
+
+For a demo where the BOX-3 only has power, the bridge can fetch the detections over Wi-Fi from the web page instead. Set the web password first (see [Web page on the home network](#web-page-on-the-home-network)), then give the bridge the BOX-3's address:
+
+```sh
+python simulation/bridge.py --box3 192.168.1.50 --host 0.0.0.0 --key 4821
+# BOX-3 web password: (hidden; or set BOX3_PASSWORD)
+```
+
+The bridge signs in as `box3` and calls `GET /detect` back to back while the page is open, the same result `>camera_detect` prints on the console; pyserial is not needed. The page then shows the source as `BOX-3 camera.detect over Wi-Fi 192.168.1.50`. A wrong password or an unreachable BOX-3 shows as **Live unavailable** with the reason, and the bridge keeps retrying. A detection waits for a presence check that holds the camera, and none runs while a photo is being taken.
 
 Distance comes from the width of the face box: sit 1.0 m from the camera and press **Calibrate distance at 1.0 m** once (double-click it to reset). On the chassis the VL53L0X time-of-flight sensor would measure it instead. The BOX-3 stays on the desk, so the camera places the person in the room and the virtual car starts at the camera and follows that position. **Flip left/right** mirrors the boxes if the car turns the wrong way.
 

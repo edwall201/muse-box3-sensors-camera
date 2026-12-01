@@ -7,7 +7,12 @@ page open, and pushes each result to the page as a Server-Sent Event.
 
     python simulation/bridge.py            # finds the BOX-3's USB port
     python simulation/bridge.py --port COM3
+    python simulation/bridge.py --box3 192.168.1.50   # over Wi-Fi, no USB cable
     open http://127.0.0.1:8765/
+
+With --box3 the detections come from the BOX-3's web page (`GET /detect`,
+signed in as box3 with its web password) instead of USB, so the BOX-3 only
+needs power. The password is read from BOX3_PASSWORD or asked for.
 
 Polling stops while no page is connected, so the BOX-3's own presence checks
 run as usual. While the page is open the two share the camera.
@@ -20,6 +25,9 @@ simulation's Demo mode.
 """
 
 import argparse
+import base64
+import getpass
+import http.client
 import json
 import os
 import queue
@@ -186,6 +194,86 @@ def serial_loop(args, hub, stop):
         stop.wait(1)
 
 
+def box3_address(text):
+    """(host, port) for an address typed as 192.168.1.50, 192.168.1.50:80 or http://..."""
+    text = text.strip()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    text = text.split("/", 1)[0]
+    host, _, port = text.partition(":")
+    return host, int(port) if port else 80
+
+
+def detect_http(conn, auth):
+    """One GET /detect. Returns the console-style result, or raises PermissionError
+    for a wrong password and OSError/HTTPException when the BOX-3 cannot be reached."""
+    conn.request("GET", "/detect", headers={"Authorization": auth, "Connection": "keep-alive"})
+    r = conn.getresponse()
+    body = r.read(64 * 1024)
+    if r.status == 401:
+        raise PermissionError("wrong BOX-3 web password (HTTP 401)")
+    if r.status == 404:
+        return {"ok": False, "error": "this BOX-3 firmware has no /detect; update it or use USB"}
+    if r.status != 200:
+        text = body.decode("utf-8", "replace").strip()[:200]
+        return {"ok": False, "error": text or "HTTP %d" % r.status}
+    try:
+        result = json.loads(body)
+    except ValueError:
+        return {"ok": False, "error": "unreadable reply"}
+    return result if isinstance(result, dict) else {"ok": False, "error": "unreadable reply"}
+
+
+def http_loop(args, hub, stop, password):
+    host, port = box3_address(args.box3)
+    where = "Wi-Fi %s" % host
+    auth = "Basic " + base64.b64encode(("box3:" + password).encode()).decode()
+    conn = None
+    while not stop.is_set():
+        if hub.count() == 0:
+            # Nobody is watching: let the BOX-3's own presence checks have the camera.
+            if conn:
+                conn.close()
+                conn = None
+            stop.wait(0.2)
+            continue
+        if conn is None:
+            conn = http.client.HTTPConnection(host, port, timeout=REPLY_TIMEOUT_S + 2)
+        t0 = time.monotonic()
+        try:
+            try:
+                result = detect_http(conn, auth)
+            except (OSError, http.client.HTTPException):
+                # The BOX-3 closes idle sockets (it keeps three at most): reconnect once.
+                conn.close()
+                result = detect_http(conn, auth)
+        except PermissionError as e:
+            hub.publish({"type": "status", "ok": False, "port": where, "error": str(e)})
+            conn.close()
+            conn = None
+            stop.wait(5)
+            continue
+        except (OSError, http.client.HTTPException) as e:
+            hub.publish({"type": "status", "ok": False, "port": where,
+                         "error": "BOX-3 not reachable at %s: %s" % (host, e)})
+            conn.close()
+            conn = None
+            stop.wait(2)
+            continue
+        if not hub.last_status.get("ok"):
+            hub.publish({"type": "status", "ok": True, "port": where})
+            print("bridge: detections from %s" % where, flush=True)
+        hub.publish({
+            "type": "detect",
+            "t": time.time(),
+            "rtt_ms": round((time.monotonic() - t0) * 1000),
+            "result": result,
+        })
+        stop.wait(args.gap)
+    if conn:
+        conn.close()
+
+
 def make_handler(hub, telemetry, remote):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):
@@ -289,6 +377,8 @@ def make_handler(hub, telemetry, remote):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", help="BOX-3 serial port (default: the first Espressif USB device)")
+    ap.add_argument("--box3", metavar="ADDRESS",
+                    help="get detections from the BOX-3 over Wi-Fi at this address instead of USB")
     ap.add_argument("--http", type=int, default=8765, help="local web port (default 8765)")
     ap.add_argument("--host", default="127.0.0.1", help="address to serve on (default 127.0.0.1)")
     ap.add_argument("--gap", type=float, default=0.05, help="seconds between detections (default 0.05)")
@@ -301,6 +391,11 @@ def main():
     stop = threading.Event()
     if args.no_camera:
         hub.publish({"type": "status", "ok": False, "error": "camera off (--no-camera)"})
+    elif args.box3:
+        password = os.environ.get("BOX3_PASSWORD") or getpass.getpass("BOX-3 web password: ")
+        if not password:
+            sys.exit("bridge: --box3 needs the BOX-3 web password (BOX3_PASSWORD or the prompt)")
+        threading.Thread(target=http_loop, args=(args, hub, stop, password), daemon=True).start()
     else:
         try:
             import serial  # noqa: F401

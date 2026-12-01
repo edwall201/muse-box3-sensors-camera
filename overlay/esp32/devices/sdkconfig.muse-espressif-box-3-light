@@ -1,0 +1,4 @@
+# External light: GPIO38 / PMOD1 IO7 to an LED's resistor or a 3.3 V relay
+# module's input; GND to GND. The GPIO only signals; never connect mains to it.
+CONFIG_HOMEHUB_BOX3_LIGHT=y
+CONFIG_HOMEHUB_BOX3_LIGHT_GPIO=38

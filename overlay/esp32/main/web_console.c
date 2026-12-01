@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Home-network web page: photos, a near-live view, presence and sensors, and
-// detection results for the person-following simulation.
+// detection results for the person-following simulation, and the light.
 #include "web_console.h"
 
 #include <stdatomic.h>
@@ -21,6 +21,9 @@
 #include "sdkconfig.h"
 #if CONFIG_HOMEHUB_DHT_SENSOR
 #include "dht_sensor.h"
+#endif
+#if CONFIG_HOMEHUB_BOX3_LIGHT
+#include "light.h"
 #endif
 
 #define KEY_PASSWORD "web_password"
@@ -66,12 +69,14 @@ static const char PAGE[] =
 "<span class=mute id=taken></span></div>"
 "<div class=mute style=\"margin-top:8px\">Live takes one photo after another, every few seconds."
 " While it runs, presence checks pause.</div></div>"
+"<div class=card id=lightcard hidden><div class=row style=\"margin-top:0\">"
+"<span class=who id=lighttxt style=\"flex:1\">Light</span><button id=light>Turn on</button></div></div>"
 "<div class=card id=sensors hidden><div class=grid><div><div class=mute>Temperature</div>"
 "<div class=big id=temp>–</div></div><div><div class=mute>Humidity</div>"
 "<div class=big id=hum>–</div></div></div></div>"
 "<div class=card><div class=mute style=\"margin-bottom:6px\">Recent</div><ul id=events>"
 "<li class=mute>Nothing yet</li></ul></div></main><script>"
-"const $=id=>document.getElementById(id);let live=false,busy=false,takenAt=0;"
+"const $=id=>document.getElementById(id);let live=false,busy=false,takenAt=0,lightOn=false;"
 "const ago=s=>s<60?s+' s':s<3600?Math.round(s/60)+' min':Math.round(s/3600)+' h';"
 "const at=s=>new Date(Date.now()-s*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});"
 "async function status(){try{const r=await fetch('status');if(!r.ok)return;const d=await r.json();"
@@ -82,7 +87,13 @@ static const char PAGE[] =
 "const ev=p.events||[];$('events').innerHTML=ev.length?ev.map(e=>'<li><span>'+(e.event=='arrived'?"
 "'Arrived':'Left')+'</span><span class=mute>'+at(e.s)+' · '+ago(e.s)+' ago</span></li>').join(''):"
 "'<li class=mute>Nothing yet</li>';const s=d.sensors;if(s&&s.temperature){$('sensors').hidden=false;"
-"$('temp').textContent=s.temperature.value+' °C';$('hum').textContent=s.humidity.value+' %';}}catch(e){}}"
+"$('temp').textContent=s.temperature.value+' °C';$('hum').textContent=s.humidity.value+' %';}"
+"if(d.light){$('lightcard').hidden=false;lightOn=d.light.on;showLight();}}catch(e){}}"
+"function showLight(){$('lighttxt').textContent=lightOn?'Light is on':'Light is off';"
+"$('light').textContent=lightOn?'Turn off':'Turn on';$('light').classList.toggle('on',lightOn);}"
+"$('light').onclick=async()=>{const b=$('light');b.disabled=true;try{const r=await fetch('light/'+"
+"(lightOn?'off':'on'),{method:'POST',headers:{'X-BOX3':'1'}});if(r.ok){lightOn=(await r.json()).on;"
+"showLight();}}catch(e){}b.disabled=false;};"
 "async function shot(){if(busy)return;busy=true;$('shot').disabled=true;"
 "try{const r=await fetch('photo.jpg?'+Date.now());if(!r.ok)throw new Error(await r.text());"
 "const u=URL.createObjectURL(await r.blob());const img=new Image();img.src=u;img.onload=()=>{"
@@ -178,6 +189,10 @@ static esp_err_t status_handler(httpd_req_t *req)
     if (payload) cJSON_AddItemToObject(root, "sensors", payload);
     cJSON_Delete(readings);
 #endif
+#if CONFIG_HOMEHUB_BOX3_LIGHT
+    cJSON *light = root ? cJSON_AddObjectToObject(root, "light") : NULL;
+    if (light) cJSON_AddBoolToObject(light, "on", light_is_on());
+#endif
     char *text = root ? cJSON_PrintUnformatted(root) : NULL;
     cJSON_Delete(presence);
     cJSON_Delete(root);
@@ -253,6 +268,25 @@ static esp_err_t detect_handler(httpd_req_t *req)
     return err;
 }
 
+#if CONFIG_HOMEHUB_BOX3_LIGHT
+/* POST /light/on and /light/off. A cross-site form cannot add a custom header,
+ * so requiring X-BOX3 stops another page in a signed-in browser from switching
+ * the light. */
+static esp_err_t light_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) return deny(req);
+    no_store(req);
+    if (httpd_req_get_hdr_value_len(req, "X-BOX3") == 0) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_send(req, "Send the X-BOX3 header to switch the light", HTTPD_RESP_USE_STRLEN);
+    }
+    if (!light_set(req->user_ctx != NULL)) return unavailable(req, "The light's GPIO could not be switched");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, light_is_on() ? "{\"on\":true}" : "{\"on\":false}", HTTPD_RESP_USE_STRLEN);
+}
+#endif
+
 static bool start_server(void)
 {
     if (s_server) return true;
@@ -261,7 +295,7 @@ static bool start_server(void)
     config.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;   /* internal RAM is scarce */
     config.task_priority = 3;
     config.max_open_sockets = 3;
-    config.max_uri_handlers = 4;
+    config.max_uri_handlers = 6;
     config.lru_purge_enable = true;
     if (httpd_start(&s_server, &config) != ESP_OK) {
         s_server = NULL;
@@ -273,6 +307,10 @@ static bool start_server(void)
         { .uri = "/status", .method = HTTP_GET, .handler = status_handler },
         { .uri = "/photo.jpg", .method = HTTP_GET, .handler = photo_handler },
         { .uri = "/detect", .method = HTTP_GET, .handler = detect_handler },
+#if CONFIG_HOMEHUB_BOX3_LIGHT
+        { .uri = "/light/on", .method = HTTP_POST, .handler = light_handler, .user_ctx = (void *)1 },
+        { .uri = "/light/off", .method = HTTP_POST, .handler = light_handler, .user_ctx = NULL },
+#endif
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(s_server, &routes[i]);

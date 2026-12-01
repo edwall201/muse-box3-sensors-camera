@@ -28,8 +28,13 @@ Disconnect USB power from both boards before wiring.
 | Grove Vision AI V2 **XIAO expansion header** | D5 / SCL | GPIO21, PMOD1 IO5 |
 | Grove Vision AI V2 | GND | GND |
 | Normally open button | Both contacts | GPIO41 (PMOD1 IO8) and GND |
+| Light: LED through a 220–330 Ω resistor | Anode (long leg) side | GPIO38, PMOD1 IO7 |
+| Light: LED | Cathode (short leg) | GND |
+| Light: or a 3.3 V relay module | IN / S, VCC, GND | GPIO38 (PMOD1 IO7), 3V3, GND |
 
 The OV5647 connects to the Grove Vision AI V2 with a CSI ribbon cable. The BOX-3 and the Grove are each powered over their own USB; do not connect their power pins together. Use the **3.3 V side** of the XIAO expansion header for the camera signals. Do not wire the 5 V-side signals of the Grove 4-pin connector directly to ESP32 GPIOs.
+
+GPIO38 only signals the light: it can light an LED through a resistor or drive a relay module's input, never a lamp directly. Use a relay module that triggers from 3.3 V logic, and for a mains lamp only a ready-made, enclosed relay or switched outlet rated for it; never wire mains to the BOX-3 or touch exposed mains terminals.
 
 If your DHT11 has no built-in pull-up resistor, add a 4.7–10 kΩ resistor between DATA and 3V3. GPIO13 is shared with the dock's SD interface; this profile does not use the SD card.
 
@@ -145,6 +150,19 @@ The BOX-3 can serve a small page to a phone or computer on the same Wi-Fi: a pho
 ```
 
 `GET /detect` returns one detection result as JSON for the person-following simulation's bridge (see [Without the USB cable](#without-the-usb-cable)). The password is kept in NVS; `>web_password=` with nothing after it turns the page off. A photo takes about 3-4 s over I²C, so Live shows one photo after another rather than video, and presence checks pause while it runs. There is no mDNS name, so give the BOX-3 a fixed address in your router to keep the bookmark working. The page is plain HTTP: the password and photos cross your network unencrypted, so use it only on a network you trust, and reach it from outside through a VPN to your home network rather than a port forward.
+
+### Light
+
+With the light wired to GPIO38, Muse gets two commands: `light.set` switches it on or off (ask "turn on the light") and `light.read` says whether it is on. The light starts off after every restart. The web page shows a **Turn on / Turn off** button, `GET /status` reports `"light": {"on": ...}`, and on the USB console:
+
+```text
+>light=on
+@light {"ok":true,"on":true,"gpio":38}
+>light=off
+>light
+```
+
+Many relay modules switch on when their input is low. If yours does, the light is on when it should be off: set `CONFIG_HOMEHUB_BOX3_LIGHT_ACTIVE_LOW=y` in `overlay/esp32/devices/sdkconfig.muse-espressif-box-3-light` and rebuild.
 
 ## "Hey Muse" wake word
 

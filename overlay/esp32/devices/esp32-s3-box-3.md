@@ -302,6 +302,27 @@ this button to avoid selecting a menu item; a sleeping screen's first press
 wakes it. Do not hold BOOT while using GPIO41. The timer callback only posts
 input edges; existing Muse input and voice tasks handle setup and hang-up.
 
+### External light on GPIO38
+
+The optional `devices/sdkconfig.muse-espressif-box-3-light` overlay adds
+`light.set` (`on`: true or false) and `light.read` on **GPIO38 (PMOD1 IO7)**,
+a pin the profile leaves free. The GPIO only signals at 3.3 V and a few mA:
+
+| Load | Wiring |
+|---|---|
+| LED | GPIO38 → 220–330 Ω resistor → LED anode; LED cathode → GND |
+| Relay module (3.3 V logic) | IN/S → GPIO38, VCC → 3V3, GND → GND; the relay switches the lamp |
+
+Disconnect USB before wiring. Never connect a lamp, mains or a 5 V pull-up to
+the GPIO. For a mains lamp use only a ready-made, enclosed relay or switched
+outlet rated for it. The pin is driven to the off level before it becomes an
+output, so the light does not flash at start-up, and it stays off after every
+restart. For a relay module that switches on when its input is low, set
+`CONFIG_HOMEHUB_BOX3_LIGHT_ACTIVE_LOW=y`. `>light`, `>light=on` and
+`>light=off` test it on the USB console; the web page has a button and its
+`/status` reports `light.on`. Switching from the page needs the `X-BOX3`
+request header, which a cross-site form cannot send.
+
 ### "Hey Muse" wake word
 
 The optional `devices/sdkconfig.muse-espressif-box-3-wakeword` overlay starts

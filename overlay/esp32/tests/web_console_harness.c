@@ -17,7 +17,7 @@ bool config_erase_key(const char *key) { assert(!strcmp(key, KEY_PASSWORD)); nvs
 /* Fake server: records the start, the routes and one response. */
 static int starts, stops, start_fail;
 static httpd_config_t started;
-static httpd_uri_t routes_seen[4];
+static httpd_uri_t routes_seen[8];
 static int route_count;
 esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config) {
     starts++;
@@ -26,7 +26,7 @@ esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config) {
 }
 esp_err_t httpd_stop(httpd_handle_t handle) { assert(handle == (void *)1); stops++; return ESP_OK; }
 esp_err_t httpd_register_uri_handler(httpd_handle_t handle, const httpd_uri_t *uri) {
-    assert(handle == (void *)1 && route_count < 4); routes_seen[route_count++] = *uri; return ESP_OK;
+    assert(handle == (void *)1 && route_count < 8); routes_seen[route_count++] = *uri; return ESP_OK;
 }
 static struct {
     char status[40], type[40], auth_header[80], cache[20];
@@ -34,6 +34,7 @@ static struct {
     size_t body_len;
 } resp;
 size_t httpd_req_get_hdr_value_len(httpd_req_t *req, const char *field) {
+    if (!strcmp(field, "X-BOX3")) return req->x_box3 ? strlen(req->x_box3) : 0;
     assert(!strcmp(field, "Authorization")); return req->auth ? strlen(req->auth) : 0;
 }
 esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *req, const char *field, char *buf, size_t size) {
@@ -98,23 +99,31 @@ cJSON *presence_status(void) { return cJSON_Parse("{\"camera\":\"ok\",\"present\
 cJSON *dht_sensor_command(void) {
     return cJSON_Parse("{\"ok\":true,\"payload\":{\"temperature\":{\"value\":24},\"humidity\":{\"value\":33}}}");
 }
+static bool light_on, light_fail;
+static int light_sets;
+bool light_set(bool on) { light_sets++; if (light_fail) return false; light_on = on; return true; }
+bool light_is_on(void) { return light_on; }
 static uint32_t ip_addr = 192 | 168 << 8 | 1 << 16 | 50u << 24;   /* lwIP byte order */
 esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key) { assert(!strcmp(key, "WIFI_STA_DEF")); return (void *)2; }
 esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *info) {
     assert(netif == (void *)2); info->ip.addr = ip_addr; return ESP_OK;
 }
 
-static esp_err_t (*route(const char *uri))(httpd_req_t *) {
+static const httpd_uri_t *route(const char *uri) {
     for (int i = 0; i < route_count; i++) {
-        if (!strcmp(routes_seen[i].uri, uri)) { assert(routes_seen[i].method == HTTP_GET); return routes_seen[i].handler; }
+        if (!strcmp(routes_seen[i].uri, uri)) return &routes_seen[i];
     }
     assert(0); return NULL;
 }
-static void request(const char *uri, const char *auth) {
+static void send_request(const char *uri, httpd_method_t method, const char *auth, const char *x_box3) {
     memset(&resp, 0, sizeof(resp));
-    httpd_req_t req = { .auth = auth };
-    assert(route(uri)(&req) == ESP_OK);
+    const httpd_uri_t *r = route(uri);
+    assert(r->method == method);
+    httpd_req_t req = { .auth = auth, .x_box3 = x_box3, .user_ctx = r->user_ctx };
+    assert(r->handler(&req) == ESP_OK);
 }
+static void request(const char *uri, const char *auth) { send_request(uri, HTTP_GET, auth, NULL); }
+static void post(const char *uri, const char *auth, const char *x_box3) { send_request(uri, HTTP_POST, auth, x_box3); }
 #define GOOD "Basic Ym94Mzpjb3JyZWN0LWhvcnNl"          /* box3:correct-horse */
 #define WRONG "Basic Ym94Mzp3cm9uZy1ob3JzZTE="         /* box3:wrong-horse1 */
 #define LONGER "Basic Ym94Mzpjb3JyZWN0LWhvcnNleA=="    /* box3:correct-horsex */
@@ -133,33 +142,52 @@ int main(void) {
     assert(web_console_console_command("web_password=correct-horse"));
     assert(starts == 1 && !strcmp(nvs_password, "correct-horse"));
     assert(started.stack_size == 8192 && started.task_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    assert(started.max_open_sockets == 3 && started.lru_purge_enable && route_count == 4);
+    assert(started.max_open_sockets == 3 && started.lru_purge_enable && route_count == 6);
     assert(started.max_uri_handlers >= (unsigned)route_count);
     web_console_start();
     assert(starts == 1);   /* already running */
 
     /* Every route asks for the password. */
-    const char *uris[] = { "/", "/status", "/photo.jpg", "/detect" };
+    const char *uris[] = { "/", "/status", "/photo.jpg", "/detect", "/light/on", "/light/off" };
     const char *auths[] = { NULL, "Bearer x", WRONG, LONGER, "Basic !!!!", "Basic Ym94Mw==" };
-    for (int u = 0; u < 4; u++) {
+    for (int u = 0; u < 6; u++) {
         for (unsigned a = 0; a < sizeof(auths) / sizeof(auths[0]); a++) {
-            request(uris[u], auths[a]);
+            send_request(uris[u], u >= 4 ? HTTP_POST : HTTP_GET, auths[a], "1");
             assert(!strcmp(resp.status, "401 Unauthorized") && strstr(resp.auth_header, "Basic realm"));
         }
     }
-    assert(captures == 0 && detects == 0);
+    assert(captures == 0 && detects == 0 && light_sets == 0);
 
     request("/", GOOD);
     assert(!resp.status[0] && !strcmp(resp.type, "text/html; charset=utf-8") && !strcmp(resp.cache, "no-store"));
     assert(!strncmp((char *)resp.body, "<!doctype html>", 15) && strstr((char *)resp.body, "photo.jpg"));
     assert(strstr((char *)resp.body, "id=save") && strstr((char *)resp.body, "a.download='box3-"));
+    assert(strstr((char *)resp.body, "id=lightcard hidden") && strstr((char *)resp.body, "'X-BOX3':'1'"));
 
     request("/status", GOOD);
     assert(!strcmp(resp.type, "application/json"));
     cJSON *status = cJSON_Parse((char *)resp.body);
     assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(status, "presence"), "present")));
     assert(cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(status, "sensors"), "temperature"), "value")->valueint == 24);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(status, "light"), "on")));
     cJSON_Delete(status);
+
+    /* The light: POST with the X-BOX3 header, so a cross-site form cannot switch it. */
+    post("/light/on", GOOD, NULL);
+    assert(!strcmp(resp.status, "403 Forbidden") && light_sets == 0 && !light_on);
+    post("/light/on", GOOD, "1");
+    assert(!resp.status[0] && !strcmp(resp.type, "application/json") && !strcmp(resp.cache, "no-store"));
+    assert(!strcmp((char *)resp.body, "{\"on\":true}") && light_on);
+    request("/status", GOOD);
+    status = cJSON_Parse((char *)resp.body);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(status, "light"), "on")));
+    cJSON_Delete(status);
+    post("/light/off", GOOD, "1");
+    assert(!strcmp((char *)resp.body, "{\"on\":false}") && !light_on);
+    light_fail = 1;
+    post("/light/on", GOOD, "1");
+    assert(!strcmp(resp.status, "503 Service Unavailable") && !light_on);
+    light_fail = 0;
 
     request("/photo.jpg", GOOD);
     assert(captures == 1 && !resp.status[0] && !strcmp(resp.type, "image/jpeg") && resp.body_len == 4);

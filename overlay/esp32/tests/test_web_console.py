@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Home-network web page: password, routes, photos, status, detections and the console."""
+"""Home-network web page: password, routes, photos, status, detections, the light and the console."""
 from pathlib import Path
 import os
 import shlex
@@ -22,9 +22,10 @@ typedef int esp_err_t;
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define CONFIG_HOMEHUB_DHT_SENSOR 1
+#define CONFIG_HOMEHUB_BOX3_LIGHT 1
 typedef void *httpd_handle_t;
-typedef struct { const char *auth; } httpd_req_t;
-typedef enum { HTTP_GET = 1 } httpd_method_t;
+typedef struct { const char *auth; const char *x_box3; void *user_ctx; } httpd_req_t;
+typedef enum { HTTP_GET = 1, HTTP_POST = 3 } httpd_method_t;
 typedef struct {
     const char *uri;
     httpd_method_t method;
@@ -60,6 +61,8 @@ int mbedtls_base64_decode(unsigned char *, size_t, size_t *, const unsigned char
 bool grove_camera_capture(char **jpeg_base64, const char **error);
 #include "cJSON.h"
 cJSON *grove_camera_detect(const char **error);
+bool light_set(bool on);
+bool light_is_on(void);
 void *heap_caps_malloc(size_t, unsigned);
 esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key);
 esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *info);
@@ -74,7 +77,7 @@ class WebConsoleTest(unittest.TestCase):
             (out / "presence.h").write_text('#include "cJSON.h"\ncJSON *presence_status(void);\n')
             (out / "dht_sensor.h").write_text('#include "cJSON.h"\ncJSON *dht_sensor_command(void);\n')
             for name in ["config_store.h", "esp_heap_caps.h", "esp_http_server.h", "esp_log.h",
-                         "esp_netif.h", "grove_camera.h", "mbedtls/base64.h", "sdkconfig.h"]:
+                         "esp_netif.h", "grove_camera.h", "light.h", "mbedtls/base64.h", "sdkconfig.h"]:
                 p = out / name
                 p.parent.mkdir(exist_ok=True)
                 p.write_text('#include "fakes.h"\n')

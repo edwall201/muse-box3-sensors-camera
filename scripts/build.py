@@ -73,7 +73,7 @@ def main():
     defaults = [sdk / "sdkconfig.defaults", sdk / "devices/sdkconfig.muse"]
     defaults += [sdk / ("devices/sdkconfig.muse-espressif-box-3" + suffix)
                  for suffix in ["", "-dht11", "-voice", "-call-button", "-grove-camera",
-                                "-wakeword", "-presence"]]
+                                "-wakeword", "-presence", "-light"]]
     if token_file.exists():
         defaults.append(token_file)
     subprocess.run([*idf, "-B", str(build), "-DIDF_TARGET=esp32s3",

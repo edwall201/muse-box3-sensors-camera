@@ -88,6 +88,9 @@ bool box3_device_console_command(const char *line)
 #if CONFIG_HOMEHUB_BOX3_PRESENCE
     cJSON_AddBoolToObject(root, "presence.read", true);
 #endif
+#if CONFIG_HOMEHUB_BOX3_LIGHT
+    cJSON_AddBoolToObject(root, "light.set", true);
+#endif
 #if CONFIG_HOMEHUB_DHT_SENSOR
     cJSON *readings = dht_sensor_command();
     if (readings) cJSON_AddItemToObject(root, "sensors.read", readings);

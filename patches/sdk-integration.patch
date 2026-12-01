@@ -167,7 +167,7 @@ index 3765547..640bfce 100644
  }
  
 diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
-index 7818684..74d47ce 100644
+index 7818684..279fbd6 100644
 --- a/esp32/main/CMakeLists.txt
 +++ b/esp32/main/CMakeLists.txt
 @@ -49,11 +49,16 @@ set(GADGET_SRCS
@@ -187,7 +187,7 @@ index 7818684..74d47ce 100644
      esp_https_ota
      app_update
      esp_app_format
-@@ -119,6 +124,31 @@ endif()
+@@ -119,6 +124,34 @@ endif()
  if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
      list(APPEND GADGET_SRCS "sensecap_sensors.c")
  endif()
@@ -216,10 +216,13 @@ index 7818684..74d47ce 100644
 +if(CONFIG_HOMEHUB_BOX3_CALL_BUTTON)
 +    list(APPEND GADGET_SRCS "call_button.c")
 +endif()
++if(CONFIG_HOMEHUB_BOX3_LIGHT)
++    list(APPEND GADGET_SRCS "light.c")
++endif()
  if(CONFIG_HOMEHUB_RETERMINAL_SHT4X)
      list(APPEND GADGET_SRCS "reterminal_sht4x.c")
  endif()
-@@ -146,6 +176,10 @@ idf_component_register(
+@@ -146,6 +179,10 @@ idf_component_register(
      REQUIRES ${GADGET_REQUIRES}
  )
  
@@ -231,7 +234,7 @@ index 7818684..74d47ce 100644
  # driver calls them across archives, so the linker can redirect them).
  if(CONFIG_HOMEHUB_FAST_GCM)
 diff --git a/esp32/main/Kconfig.projbuild b/esp32/main/Kconfig.projbuild
-index f70c11d..0d2b0ea 100644
+index f70c11d..00744cd 100644
 --- a/esp32/main/Kconfig.projbuild
 +++ b/esp32/main/Kconfig.projbuild
 @@ -225,6 +225,25 @@ menu "ESP32 Device SDK"
@@ -260,7 +263,7 @@ index f70c11d..0d2b0ea 100644
      config HOMEHUB_FAST_GCM
          bool "Faster AES-GCM GHASH (chips without a GCM engine)"
          depends on MBEDTLS_HARDWARE_AES && !MBEDTLS_HARDWARE_GCM
-@@ -538,6 +557,131 @@ menu "ESP32 Device SDK"
+@@ -538,6 +557,157 @@ menu "ESP32 Device SDK"
              switch is on, the button keeps its setup role (tap to confirm
              pairing, hold to reset).
  
@@ -304,6 +307,32 @@ index f70c11d..0d2b0ea 100644
 +            The first press while the screen sleeps wakes it. Return to
 +            the home screen before using it. Do not share GPIO41 with
 +            the optional dock I2C SDA bus.
++
++    config HOMEHUB_BOX3_LIGHT
++        bool "External light on BOX-3 (light.set)"
++        depends on MUSE_BOARD_ESPRESSIF_BOX_3
++        default n
++        help
++            Switch an external light with light.set and report it with
++            light.read. The GPIO only signals: drive an LED through a
++            series resistor, or the input of a relay module rated for the
++            lamp, with 3.3 V logic. Never connect mains to the BOX-3. The
++            light is off at start-up.
++
++    config HOMEHUB_BOX3_LIGHT_GPIO
++        int "Light GPIO"
++        depends on HOMEHUB_BOX3_LIGHT
++        range 0 48
++        default 38
++        help
++            GPIO38 is PMOD1 IO7, free in the BOX-3 profile.
++
++    config HOMEHUB_BOX3_LIGHT_ACTIVE_LOW
++        bool "Light is on when the GPIO is low"
++        depends on HOMEHUB_BOX3_LIGHT
++        default n
++        help
++            Many relay modules switch on when their input is pulled low.
 +
 +    config HOMEHUB_BOX3_GROVE_CAMERA
 +        bool "Grove Vision AI V2 external camera on BOX-3"
@@ -393,7 +422,7 @@ index f70c11d..0d2b0ea 100644
          bool "SenseCAP Indicator air sensors (sensors.read)"
          depends on HOMEHUB_LED_BACKEND_SENSECAP_ST7701
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index f3f7efb..ef414bf 100644
+index f3f7efb..bad84f6 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
 @@ -30,7 +30,7 @@
@@ -405,7 +434,7 @@ index f3f7efb..ef414bf 100644
  #include "freertos/idf_additions.h"
  #endif
  #include "esp_timer.h"
-@@ -67,7 +67,25 @@
+@@ -67,7 +67,28 @@
  #include "ota.h"
  #include "link_pairing.h"
  #include "bug_report.h"
@@ -424,6 +453,9 @@ index f3f7efb..ef414bf 100644
 +#if CONFIG_HOMEHUB_DHT_SENSOR
 +#include "dht_sensor.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_LIGHT
++#include "light.h"
++#endif
  #include "diagnostic_log.h"
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
 +#include "box3_device.h"
@@ -431,7 +463,7 @@ index f3f7efb..ef414bf 100644
  #if CONFIG_HOMEHUB_VOICE
  #include "voice.h"
  #endif
-@@ -90,6 +108,9 @@
+@@ -90,6 +111,9 @@
  #elif CONFIG_MUSE_P4_CSI_CAMERA
  #include "boards/p4_csi_camera.h"
  #define camera_capture_base64 p4_csi_camera_capture
@@ -441,7 +473,7 @@ index f3f7efb..ef414bf 100644
  #endif
  #if CONFIG_MUSE_ENABLED
  #include "muse_glue.h"
-@@ -1654,7 +1675,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
+@@ -1654,7 +1678,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
  }
  #endif
  
@@ -450,7 +482,7 @@ index f3f7efb..ef414bf 100644
  typedef struct {
      noise_ctrl_session_generation_t session_generation;
      char request_id[64];
-@@ -1684,6 +1705,27 @@ static void watcher_camera_capture_task(void *arg) {
+@@ -1684,6 +1708,27 @@ static void watcher_camera_capture_task(void *arg) {
  }
  #endif
  
@@ -478,7 +510,7 @@ index f3f7efb..ef414bf 100644
  // ---- WebSocket command callbacks -------------------------------------------
  
  typedef enum {
-@@ -1991,7 +2033,7 @@ static cJSON *on_ws_command(
+@@ -1991,7 +2036,7 @@ static cJSON *on_ws_command(
          return result;
      }
  #endif
@@ -487,7 +519,7 @@ index f3f7efb..ef414bf 100644
      if (strcmp(command, "camera.capture") == 0) {
          watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
          if (!args) return command_error("out_of_memory", "failed to allocate camera request");
-@@ -2007,11 +2049,44 @@ static cJSON *on_ws_command(
+@@ -2007,11 +2052,54 @@ static cJSON *on_ws_command(
          return async;
      }
  #endif
@@ -513,6 +545,16 @@ index f3f7efb..ef414bf 100644
 +        return result ? result : command_error("out_of_memory", "could not read presence");
 +    }
 +#endif
++#if CONFIG_HOMEHUB_BOX3_LIGHT
++    if (strcmp(command, "light.set") == 0) {
++        cJSON *result = light_set_command(params);
++        return result ? result : command_error("out_of_memory", "could not switch the light");
++    }
++    if (strcmp(command, "light.read") == 0) {
++        cJSON *result = light_read_command();
++        return result ? result : command_error("out_of_memory", "could not read the light");
++    }
++#endif
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
 +    if (strcmp(command, "device.guide") == 0) {
 +        cJSON *result = box3_device_guide_command();
@@ -532,7 +574,7 @@ index f3f7efb..ef414bf 100644
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      if (strcmp(command, "sensors.read") == 0) {
          return sensecap_sensors_command();
-@@ -2858,6 +2933,21 @@ void app_run(void) {
+@@ -2858,6 +2946,24 @@ void app_run(void) {
  #if CONFIG_HOMEHUB_VOICE
      voice_init();
  #endif
@@ -541,6 +583,9 @@ index f3f7efb..ef414bf 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_CALL_BUTTON
 +    call_button_init();
++#endif
++#if CONFIG_HOMEHUB_BOX3_LIGHT
++    light_init();
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_WAKE_WORD
 +    wake_word_start();
@@ -642,7 +687,7 @@ index 7f0c67d..4b44c7c 100644
  #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
      sticky_power_hold();
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..061039c 100644
+index 47f0972..3990bc3 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -16,6 +16,9 @@
@@ -718,7 +763,7 @@ index 47f0972..061039c 100644
  #else
                  "Capture one still 1280x960 JPEG frame from the device camera. "
  #endif
-@@ -1580,6 +1613,31 @@ static char *build_register_json(void) {
+@@ -1580,6 +1613,46 @@ static char *build_register_json(void) {
      cJSON_AddNumberToObject(
          cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
  #endif
@@ -737,6 +782,21 @@ index 47f0972..061039c 100644
 +    cJSON_AddNumberToObject(
 +        cJSON_GetObjectItem(commands, "camera.detect"), "timeout_ms", 25000);
 +#endif
++#if CONFIG_HOMEHUB_BOX3_LIGHT
++    cJSON *light_required = cJSON_CreateObject();
++    cJSON *light_on = cJSON_CreateObject();
++    cJSON_AddStringToObject(light_on, "type", "boolean");
++    cJSON_AddStringToObject(light_on, "description", "true switches the light on, false switches it off.");
++    cJSON_AddItemToObject(light_required, "on", light_on);
++    add_command(commands, "light.set",
++                "Switch the light connected to the BOX-3 on or off, for requests such as "
++                "\"turn on the light\" or \"lights off\". Returns whether it is now on. "
++                "Report a failure as it is; never claim the light changed if it did not.",
++                light_required, nullptr);
++    add_command(commands, "light.read",
++                "Whether the light connected to the BOX-3 is on. Instant.",
++                nullptr, nullptr);
++#endif
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +    add_command(commands, "presence.read",
 +                "Whether someone is in front of the BOX-3 camera, from the Grove's model "
@@ -750,24 +810,25 @@ index 47f0972..061039c 100644
  
      if (ota_is_enabled()) {
          cJSON *ota_required = cJSON_CreateObject();
-@@ -1603,6 +1661,16 @@ static char *build_register_json(void) {
+@@ -1603,6 +1676,17 @@ static char *build_register_json(void) {
  
      cJSON_AddItemToObject(params, "commands_v2", commands);
      cJSON_AddItemToObject(root, "params", params);
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
 +    ESP_LOGI(TAG, "BOX-3 registration: family=gadget model=%s guide=%d camera=%d detect=%d "
-+             "presence=%d sensors=%d",
++             "presence=%d sensors=%d light=%d",
 +             BOX3_DEVICE_MODEL_ID,
 +             cJSON_GetObjectItem(commands, "device.guide") != nullptr,
 +             cJSON_GetObjectItem(commands, "camera.capture") != nullptr,
 +             cJSON_GetObjectItem(commands, "camera.detect") != nullptr,
 +             cJSON_GetObjectItem(commands, "presence.read") != nullptr,
-+             cJSON_GetObjectItem(commands, "sensors.read") != nullptr);
++             cJSON_GetObjectItem(commands, "sensors.read") != nullptr,
++             cJSON_GetObjectItem(commands, "light.set") != nullptr);
 +#endif
  
      // cJSON_PrintUnformatted grows its buffer by doubling, holding the old
      // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
-@@ -2044,6 +2112,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
+@@ -2044,6 +2128,61 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
      lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
  }
  
@@ -829,7 +890,7 @@ index 47f0972..061039c 100644
  static session_result_t run_session(stack_monitor_t *stack) {
      session_result_t result = SESSION_FAILED;
      uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
-@@ -2053,24 +2176,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
+@@ -2053,24 +2192,45 @@ static session_result_t run_session(stack_monitor_t *stack) {
      pending_json_body control_tx;
      identity_fetch identity = {};
  
@@ -881,10 +942,10 @@ index 47f0972..061039c 100644
      // tunnel batch holding a lone handshake packet or a short reply) waited
      // until everything sent before it was acknowledged, adding ~100 ms to
 diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
-index 1602c22..f7f02d7 100644
+index 1602c22..4483035 100644
 --- a/esp32/main/sdk_token_console.c
 +++ b/esp32/main/sdk_token_console.c
-@@ -29,6 +29,21 @@
+@@ -29,6 +29,24 @@
  #include "soc/soc_caps.h"
  
  #include "identity.h"
@@ -903,10 +964,13 @@ index 1602c22..f7f02d7 100644
 +#if CONFIG_HOMEHUB_BOX3_WEB
 +#include "web_console.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_LIGHT
++#include "light.h"
++#endif
  
  // The chip's own USB port, where it has one and the log goes to it.
  #define USJ_CONSOLE (SOC_USB_SERIAL_JTAG_SUPPORTED && \
-@@ -44,6 +59,21 @@ static const char *TAG = "link.sdk_token";
+@@ -44,6 +62,24 @@ static const char *TAG = "link.sdk_token";
  #define COMMAND_LINE_MAX 96
  
  bool sdk_token_console_command(const char *line) {
@@ -924,6 +988,9 @@ index 1602c22..f7f02d7 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_WEB
 +    if (web_console_console_command(line)) return true;
++#endif
++#if CONFIG_HOMEHUB_BOX3_LIGHT
++    if (light_console_command(line)) return true;
 +#endif
      if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
      const char *token = line + strlen(COMMAND);

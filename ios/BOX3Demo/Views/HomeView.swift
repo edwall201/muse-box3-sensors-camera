@@ -16,6 +16,9 @@ struct HomeView: View {
                     }
                     PresenceCard(model: model, now: context.date)
                     sensorTiles(now: context.date)
+                    if let light = model.status?.light {
+                        LightCard(model: model, isOn: light.on)
+                    }
                     EventsCard(model: model, now: context.date)
                     if let fetchedAt = model.fetchedAt {
                         Text("Updated \(Ago.text(context.date.timeIntervalSince(fetchedAt))) ago · every 3 s")
@@ -29,6 +32,7 @@ struct HomeView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("BOX-3")
         .refreshable { await model.refresh() }
+        .sensoryFeedback(.impact(weight: .light), trigger: model.lightSwitches)
         .task(id: runKey) {
             guard runKey.active else { return }
             await model.run()
@@ -69,6 +73,49 @@ struct HomeView: View {
             age: model.elapsed(r?.ageSeconds, now: now),
             spokenValue: r.map { String(format: "%.0f percent relative humidity", $0.value) }
         )
+    }
+}
+
+/// The light on the BOX-3's GPIO38, shown only when the firmware has one.
+private struct LightCard: View {
+    let model: HomeViewModel
+    let isOn: Bool
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    Image(systemName: isOn ? "lightbulb.max.fill" : "lightbulb")
+                        .font(.system(size: 30))
+                        .foregroundStyle(isOn ? Color.yellow : .secondary)
+                        .frame(width: 40)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Light")
+                            .font(.headline)
+                        Text(isOn ? "On" : "Off")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if model.isSwitchingLight {
+                        ProgressView()
+                    }
+                    Toggle("Light", isOn: Binding(
+                        get: { isOn },
+                        set: { on in Task { await model.setLight(on: on) } }
+                    ))
+                    .labelsHidden()
+                    .disabled(model.isSwitchingLight)
+                    .accessibilityLabel("Light")
+                }
+                if let error = model.lightError {
+                    Text(error.message)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.bad)
+                }
+            }
+        }
     }
 }
 

@@ -114,6 +114,33 @@ struct HTTPStatusTests {
         await #expect(throws: ServiceError.self) { try await client.photo() }
     }
 
+    @Test func lightSendsPostWithHeaderAndAuth() async throws {
+        StubURLProtocol.set(.init(status: 200, body: Data(#"{"on":true}"#.utf8),
+                                  headers: ["Content-Type": "application/json"]), for: "10.0.0.8")
+        let client = LiveBOX3Client(host: "10.0.0.8", password: "s3cret", session: session)
+        #expect(try await client.setLight(on: true))
+        let req = try #require(StubURLProtocol.requests(for: "10.0.0.8").first)
+        #expect(req.url?.absoluteString == "http://10.0.0.8/light/on")
+        #expect(req.httpMethod == "POST")
+        #expect(req.value(forHTTPHeaderField: "X-BOX3") == "1")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Basic " + Data("box3:s3cret".utf8).base64EncodedString())
+
+        StubURLProtocol.set(.init(status: 200, body: Data(#"{"on":false}"#.utf8)), for: "10.0.0.8")
+        #expect(try await client.setLight(on: false) == false)
+        #expect(StubURLProtocol.requests(for: "10.0.0.8").first?.url?.path() == "/light/off")
+    }
+
+    @Test func lightOnOldFirmwareOrWrongPassword() async {
+        StubURLProtocol.set(.init(status: 404, body: Data("Nothing matches the given URI".utf8)), for: "10.0.0.9")
+        let old = LiveBOX3Client(host: "10.0.0.9", password: "x", session: session)
+        await #expect(throws: ServiceError.unavailable("This BOX-3 firmware has no light. Flash the light branch to add one.")) {
+            try await old.setLight(on: true)
+        }
+        StubURLProtocol.set(.init(status: 401, body: Data()), for: "10.0.0.10")
+        let wrong = LiveBOX3Client(host: "10.0.0.10", password: "nope", session: session)
+        await #expect(throws: ServiceError.unauthorized) { try await wrong.setLight(on: true) }
+    }
+
     @Test func missingAddressIsNotConfigured() async {
         let client = LiveBOX3Client(host: "", password: "", session: session)
         await #expect(throws: ServiceError.notConfigured("The BOX-3 address")) { try await client.status() }

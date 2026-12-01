@@ -11,6 +11,14 @@ final class HomeViewModel {
     private(set) var fetchedAt: Date?
     private(set) var error: ServiceError?
     private(set) var isLoading = false
+    /// A light switch request is in flight.
+    private(set) var isSwitchingLight = false
+    private(set) var lightError: ServiceError?
+    /// Bumped on every successful switch; drives the haptic.
+    private(set) var lightSwitches = 0
+    /// When the app last switched the light. A poll that started before this
+    /// keeps the app's value, so the switch does not flick back.
+    private var lightSetAt: Date?
 
     private let service: any BOX3Service
 
@@ -32,14 +40,31 @@ final class HomeViewModel {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        let started = Date.now
         do {
-            let s = try await service.status()
+            var s = try await service.status()
+            if let lightSetAt, lightSetAt > started { s.light = status?.light }
             status = s
             fetchedAt = .now
             error = nil
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error
+        }
+    }
+
+    func setLight(on: Bool) async {
+        guard !isSwitchingLight else { return }
+        isSwitchingLight = true
+        defer { isSwitchingLight = false }
+        do {
+            let now = try await service.setLight(on: on)
+            status?.light = LightStatus(on: now)
+            lightSetAt = .now
+            lightError = nil
+            lightSwitches += 1
+        } catch {
+            lightError = error
         }
     }
 

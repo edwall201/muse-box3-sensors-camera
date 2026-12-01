@@ -6,7 +6,7 @@ It is not on the App Store; it is sideloaded with a free Apple ID.
 
 | Tab | What it does | Talks to |
 | --- | --- | --- |
-| Home | "Someone is here / Nobody here / Unknown", camera status, temperature (°C and °F) and humidity with the reading age, recent arrivals and departures. Polls every 3 s while visible. | `GET http://<box3>/status` (Basic auth `box3:<password>`) |
+| Home | "Someone is here / Nobody here / Unknown", camera status, temperature (°C and °F) and humidity with the reading age, recent arrivals and departures, and a switch for the light on GPIO38 when the firmware has one. Polls every 3 s while visible. | `GET http://<box3>/status` (Basic auth `box3:<password>`), `POST /light/on` and `/light/off` |
 | Camera | Take photo, Live (one photo after another, with frame counter and seconds per frame), Save to Photos, Share, pinch to zoom. | `GET http://<box3>/photo.jpg` |
 | Alerts | Arrivals from the last 12 h, then new ones as they come in, with the photo when the BOX-3 sent one. A banner and a light haptic for each new arrival while the app is open. | `<ntfy server>/<topic>/json` |
 | Remote | Auto / Remote control, a D-pad that takes forward and a turn at once, speed, controller state, distance to the person, wheel PWM, v and ω, Reset car. A connected game controller drives too. | `POST http://<bridge>/remote/cmd` |

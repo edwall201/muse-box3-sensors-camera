@@ -10,6 +10,7 @@ actor MockBOX3Service: BOX3Service {
     private let captureDelay: Duration
     private var capturing = false
     private var frame = 0
+    private var lightOn = false
 
     /// - Parameter history: how far into the simulated day the demo starts, so the
     ///   events list is not empty.
@@ -20,7 +21,15 @@ actor MockBOX3Service: BOX3Service {
 
     func status() async throws(ServiceError) -> StatusPayload {
         try await pause(.milliseconds(120))
-        return Self.payload(at: Date.now.timeIntervalSince(epoch))
+        var payload = Self.payload(at: Date.now.timeIntervalSince(epoch))
+        payload.light = LightStatus(on: lightOn)
+        return payload
+    }
+
+    func setLight(on: Bool) async throws(ServiceError) -> Bool {
+        try await pause(.milliseconds(150))
+        lightOn = on
+        return lightOn
     }
 
     func photo() async throws(ServiceError) -> Data {

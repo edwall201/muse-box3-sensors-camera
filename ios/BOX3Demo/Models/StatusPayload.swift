@@ -6,6 +6,23 @@ struct StatusPayload: Codable, Sendable, Equatable {
     var presence: Presence?
     /// Absent when the DHT11 has no reading yet.
     var sensors: Sensors?
+    /// Absent when the firmware has no light.
+    var light: LightStatus?
+}
+
+/// `"light": {"on": true}` in `/status`, and the reply to `POST /light/on|off`.
+struct LightStatus: Codable, Sendable, Equatable {
+    var on: Bool
+
+    init(on: Bool) {
+        self.on = on
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // A malformed value reads as off rather than failing the whole /status.
+        on = (try? c.decodeIfPresent(Bool.self, forKey: .on)) ?? false
+    }
 }
 
 struct Presence: Codable, Sendable, Equatable {

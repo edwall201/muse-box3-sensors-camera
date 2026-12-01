@@ -6,6 +6,8 @@ protocol BOX3Service: Sendable {
     func status() async throws(ServiceError) -> StatusPayload
     /// `GET /photo.jpg`: JPEG bytes, 640×480.
     func photo() async throws(ServiceError) -> Data
+    /// `POST /light/on` or `/light/off`. Returns whether the light is now on.
+    func setLight(on: Bool) async throws(ServiceError) -> Bool
 }
 
 /// Result of a Settings "Test connection" button.
@@ -59,6 +61,23 @@ struct LiveBOX3Client: BOX3Service {
         return data
     }
 
+    func setLight(on: Bool) async throws(ServiceError) -> Bool {
+        // The firmware only switches the light when X-BOX3 is present, which a
+        // cross-site form cannot send.
+        let data: Data
+        do {
+            data = try await send(on ? "light/on" : "light/off", method: "POST", timeout: Self.statusTimeout,
+                                  headers: ["X-BOX3": "1"]).0
+        } catch ServiceError.notFound {
+            throw .unavailable("This BOX-3 firmware has no light. Flash the light branch to add one.")
+        }
+        do {
+            return try JSONDecoder().decode(LightStatus.self, from: data).on
+        } catch {
+            throw ServiceError.from(error)
+        }
+    }
+
     func testConnection() async -> ConnectionTestResult {
         do {
             let (_, response) = try await get("status", timeout: Self.statusTimeout, checkStatus: false)
@@ -73,10 +92,17 @@ struct LiveBOX3Client: BOX3Service {
 
     private func get(_ path: String, timeout: TimeInterval,
                      checkStatus: Bool = true) async throws(ServiceError) -> (Data, URLResponse) {
+        try await send(path, method: "GET", timeout: timeout, checkStatus: checkStatus)
+    }
+
+    private func send(_ path: String, method: String, timeout: TimeInterval, headers: [String: String] = [:],
+                      checkStatus: Bool = true) async throws(ServiceError) -> (Data, URLResponse) {
         guard let baseURL else { throw .notConfigured("The BOX-3 address") }
         var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
+        request.httpMethod = method
         request.setValue(HTTP.basicAuth(user: AppConfig.box3User, password: password),
                          forHTTPHeaderField: "Authorization")
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         let data: Data, response: URLResponse
         do {
             (data, response) = try await session.data(for: request)

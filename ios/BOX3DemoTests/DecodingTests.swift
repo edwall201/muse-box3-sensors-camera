@@ -70,6 +70,20 @@ struct StatusDecodingTests {
         #expect(s.sensors == nil)
     }
 
+    @Test func lightKey() throws {
+        let on = try decode(StatusPayload.self, #"{"presence":{"events":[]},"light":{"on":true}}"#)
+        #expect(on.light == LightStatus(on: true))
+        let off = try decode(StatusPayload.self, #"{"light":{"on":false}}"#)
+        #expect(off.light == LightStatus(on: false))
+        // Firmware without a light leaves the key out; the card stays hidden.
+        #expect(try decode(StatusPayload.self, #"{"presence":{"events":[]}}"#).light == nil)
+        // A malformed value does not break the rest of the payload.
+        let odd = try decode(StatusPayload.self, #"{"presence":{"present":true,"events":[]},"light":{"on":"yes"}}"#)
+        #expect(odd.light == LightStatus(on: false))
+        #expect(odd.presence?.present == true)
+        #expect(try decode(LightStatus.self, #"{"on":true}"#).on)
+    }
+
     @Test func unknownCameraString() throws {
         let s = try decode(StatusPayload.self, #"{"presence":{"camera":"rebooting","events":[]}}"#)
         #expect(s.presence?.cameraState == .other)

@@ -18,8 +18,14 @@ struct AlertsView: View {
 
             Section("Last 12 hours") {
                 if model.messages.isEmpty {
-                    Text("No arrivals yet.")
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No arrivals in the last 12 hours.")
+                        if model.historyError == nil {
+                            Text("If the ntfy app shows some, the topic in Settings does not match it exactly. Tap the eye in Settings to compare.")
+                                .font(.footnote)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
                 }
                 ForEach(model.messages) { m in
                     Button { selected = m } label: {

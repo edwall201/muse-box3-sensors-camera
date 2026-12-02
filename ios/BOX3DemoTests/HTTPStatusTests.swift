@@ -141,6 +141,27 @@ struct HTTPStatusTests {
         await #expect(throws: ServiceError.unauthorized) { try await wrong.setLight(on: true) }
     }
 
+    @Test func ntfyTestCountsTheTopicsMessages() async throws {
+        let body = """
+        {"id":"1","time":100,"event":"message","message":"Someone arrived in front of the BOX-3."}
+        {"id":"2","time":200,"event":"message","message":"Someone arrived in front of the BOX-3."}
+        """
+        StubURLProtocol.set(.init(status: 200, body: Data(body.utf8)), for: "ntfy-count.test")
+        let right = LiveNtfyClient(server: "https://ntfy-count.test", topic: "box3-right", session: session)
+        let found = await right.testConnection()
+        #expect(found.ok)
+        #expect(found.text == "HTTP 200 OK, 2 messages in the last 12 h")
+        let req = try #require(StubURLProtocol.requests(for: "ntfy-count.test").first)
+        #expect(req.url?.absoluteString == "https://ntfy-count.test/box3-right/json?poll=1&since=12h")
+
+        // A mistyped topic still answers 200, but with nothing in it.
+        StubURLProtocol.set(.init(status: 200, body: Data()), for: "ntfy-empty.test")
+        let wrong = LiveNtfyClient(server: "https://ntfy-empty.test", topic: "box3-Right", session: session)
+        let empty = await wrong.testConnection()
+        #expect(!empty.ok)
+        #expect(empty.text.contains("no messages in the last 12 h"))
+    }
+
     @Test func missingAddressIsNotConfigured() async {
         let client = LiveBOX3Client(host: "", password: "", session: session)
         await #expect(throws: ServiceError.notConfigured("The BOX-3 address")) { try await client.status() }

@@ -119,12 +119,22 @@ struct LiveNtfyClient: NtfyService {
         return data
     }
 
+    /// Every ntfy topic exists, so a mistyped one still answers 200. Counting the
+    /// last 12 hours of messages is what shows whether it is the BOX-3's topic.
     func testConnection() async -> ConnectionTestResult {
         do {
-            let request = URLRequest(url: try historyURL(since: "1m"), timeoutInterval: 15)
-            let (_, response) = try await session.data(for: request)
+            let request = URLRequest(url: try historyURL(), timeoutInterval: 15)
+            let (data, response) = try await session.data(for: request)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return ConnectionTestResult(ok: code == 200, text: HTTP.describe(status: code))
+            var text = HTTP.describe(status: code)
+            guard code == 200 else { return ConnectionTestResult(ok: false, text: text) }
+            let count = Self.parse(lines: data).count
+            switch count {
+            case 0: text += ", no messages in the last 12 h. If the ntfy app has some, this topic does not match it."
+            case 1: text += ", 1 message in the last 12 h"
+            default: text += ", \(count) messages in the last 12 h"
+            }
+            return ConnectionTestResult(ok: count > 0, text: text)
         } catch {
             return ConnectionTestResult(ok: false, text: ServiceError.from(error).message)
         }

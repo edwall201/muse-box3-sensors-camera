@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var box3Test: TestState = .idle
     @State private var ntfyTest: TestState = .idle
     @State private var bridgeTest: TestState = .idle
+    @State private var showTopic = false
 
     enum TestState: Equatable {
         case idle, running
@@ -70,9 +71,25 @@ struct SettingsView: View {
                             .multilineTextAlignment(.trailing)
                     }
                     LabeledContent("Topic") {
-                        SecureField("topic", text: $draft.ntfyTopic)
+                        HStack {
+                            Group {
+                                if showTopic {
+                                    TextField("topic", text: $draft.ntfyTopic)
+                                        .autocorrectionDisabled()
+                                } else {
+                                    SecureField("topic", text: $draft.ntfyTopic)
+                                }
+                            }
                             .textInputAutocapitalization(.never)
                             .multilineTextAlignment(.trailing)
+                            Button {
+                                showTopic.toggle()
+                            } label: {
+                                Image(systemName: showTopic ? "eye.slash" : "eye")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(showTopic ? "Hide topic" : "Show topic")
+                        }
                     }
                     testRow(state: ntfyTest) {
                         ntfyTest = .running
@@ -83,7 +100,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Alerts (ntfy)")
                 } footer: {
-                    Text("The topic works like a password, so it is stored in the Keychain. Phone push stays with the ntfy app; this app shows arrivals while it is open.")
+                    Text("Use exactly the topic the ntfy app is subscribed to; it is case-sensitive. It works like a password, so it is stored in the Keychain. Phone push stays with the ntfy app; this app shows arrivals while it is open.")
                 }
 
                 Section {

@@ -1,0 +1,71 @@
+name: BOX3Demo
+options:
+  bundleIdPrefix: com.yukaihuang
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+targets:
+  BOX3Demo:
+    type: application
+    platform: iOS
+    sources:
+      - path: BOX3Demo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yukaihuang.box3demo
+        PRODUCT_NAME: BOX3Demo
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: BOX3Demo/Resources/Info.plist
+    info:
+      path: BOX3Demo/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: BOX-3
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Connects to your BOX-3 and the simulation bridge on this Wi-Fi
+        NSPhotoLibraryAddUsageDescription: Saves photos from the BOX-3 camera to your library
+  BOX3DemoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: BOX3DemoTests
+    dependencies:
+      - target: BOX3Demo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yukaihuang.box3demo.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/BOX3Demo.app/BOX3Demo
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  BOX3Demo:
+    build:
+      targets:
+        BOX3Demo: all
+        BOX3DemoTests: [test]
+    test:
+      targets:
+        - BOX3DemoTests
+      gatherCoverageData: false

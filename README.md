@@ -281,3 +281,11 @@ If you have an older `.sdk/`, preserve your local changes first, move the folder
 - `upstream.json`: the Muse SDK source, version and ESP-IDF version.
 
 This project is licensed under Apache-2.0 and is based on a pinned version of the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the original license and dependency information.
+
+## Android companion app
+
+The native Android app in [`android/`](android/README.md) mirrors the iOS app's
+Home, Camera, Alerts and simulation Remote tabs, including offline demo data.
+See its README for APK build/install instructions and connection settings.
+It uses the existing web console and simulation bridge; it does not flash the
+boards or expose physical motor controls over the network.

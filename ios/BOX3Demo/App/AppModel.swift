@@ -26,10 +26,11 @@ final class AppModel {
         home = HomeViewModel(service: services.box3)
         camera = CameraViewModel(service: services.box3)
         alerts = AlertsViewModel(service: services.ntfy)
-        remote = RemoteViewModel(service: services.bridge, key: services.remoteKey)
+        remote = RemoteViewModel(service: services.bridge, key: services.remoteKey, physical: services.isPhysicalRemote)
     }
 
-    func apply(_ newConfig: AppConfig) {
+    func apply(_ newConfig: AppConfig) async {
+        await remote.shutdown()
         store.save(newConfig)
         guard newConfig != config else { return }
         config = newConfig
@@ -38,7 +39,7 @@ final class AppModel {
         home = HomeViewModel(service: services.box3)
         camera = CameraViewModel(service: services.box3)
         alerts = AlertsViewModel(service: services.ntfy)
-        remote = RemoteViewModel(service: services.bridge, key: services.remoteKey)
+        remote = RemoteViewModel(service: services.bridge, key: services.remoteKey, physical: services.isPhysicalRemote)
         generation += 1
     }
 }

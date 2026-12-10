@@ -41,6 +41,10 @@ actor MockBridgeService: BridgeService {
 
         if let d = command.drive, d != drive { drive = d; dirs = []; integral = 0 }
         if command.action == "reset" { resetCar() }
+        if command.action == "stop" {
+            drive = .remote; dirs = []
+            v = 0; w = 0; pwmL = 0; pwmR = 0; state = "REMOTE"
+        }
         speed = max(20, min(100, command.speed))
         dirs = drive == .remote ? Set(command.dirs) : []
 

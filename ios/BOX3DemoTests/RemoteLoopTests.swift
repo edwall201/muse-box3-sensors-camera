@@ -8,17 +8,37 @@ actor RecordingBridge: BridgeService {
     var drive = "remote"
     var age: Double? = 0.1
     var failure: ServiceError?
+    var physical = false
+    var latency: Duration = .zero
+    var failuresRemaining = 0
+    private(set) var inFlight = 0
+    private(set) var peak = 0
 
     func send(_ command: RemoteCommand) async throws(ServiceError) -> RemoteResponse {
         commands.append(command)
+        inFlight += 1; peak = max(peak, inFlight)
+        defer { inFlight -= 1 }
+        if latency > .zero {
+            do { try await Task.sleep(for: latency) } catch { throw .transport("Cancelled") }
+        }
         if let failure { throw failure }
+        if failuresRemaining > 0 { failuresRemaining -= 1; throw .transport("offline") }
+        if physical {
+            if let mode = command.drive { drive = mode.rawValue }
+            if command.action == "stop" || command.action == "calibrate" { drive = "remote" }
+        }
         return RemoteResponse(telemetry: RemoteTelemetry(drive: drive, state: drive == "remote" ? "REMOTE" : "FOLLOW"),
-                              ageSeconds: age)
+                              ageSeconds: age,
+                              follow: physical ? CameraCalibration(ready: drive == "preview", label: "person", calibrated: false, width: 0.3) : nil,
+                              notice: command.action == "calibrate" ? "Calibration saved" : nil)
     }
 
     func setFailure(_ f: ServiceError?) { failure = f }
     func setDrive(_ d: String) { drive = d }
     func setAge(_ a: Double?) { age = a }
+    func setPhysical() { physical = true }
+    func setLatency(_ duration: Duration) { latency = duration }
+    func failNext(_ count: Int) { failuresRemaining = count }
     var count: Int { commands.count }
     var last: RemoteCommand? { commands.last }
 }
@@ -174,5 +194,106 @@ struct RemoteLoopTests {
         #expect(vm.speed == 90)
         vm.setSpeed(250)
         #expect(vm.speed == 100)
+    }
+}
+
+@Suite("Physical remote lifecycle", .serialized)
+@MainActor
+struct PhysicalRemoteLoopTests {
+    let bridge = RecordingBridge()
+    private func model(retry: Duration = .seconds(30)) -> RemoteViewModel {
+        RemoteViewModel(service: bridge, key: "", physical: true,
+                        interval: .milliseconds(20), retryInterval: retry)
+    }
+
+    @Test func autoNeedsExplicitSelectionAndStopsWithAnAction() async throws {
+        await bridge.setPhysical()
+        let vm = model(); let loop = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive })
+        #expect(await bridge.commands.first?.action == "stop")
+        vm.setDrive(.auto)
+        #expect(await waitUntil { await bridge.last?.action == "heartbeat" })
+        #expect(!vm.canDrive)
+        vm.stop()
+        #expect(await waitUntil { vm.drive == .remote })
+        let count = await bridge.count
+        try await Task.sleep(for: .milliseconds(70))
+        #expect(await bridge.commands.dropFirst(count).allSatisfy { $0.drive != .auto && $0.action != "heartbeat" })
+        loop.cancel(); await loop.value
+        #expect(await bridge.last?.action == "stop")
+    }
+
+    @Test func observingAutoDoesNotRenewItsLease() async throws {
+        await bridge.setPhysical()
+        let vm = model(); let loop = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive })
+        await bridge.setDrive("auto")
+        #expect(await waitUntil { vm.drive == .auto })
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(await bridge.commands.allSatisfy { $0.action != "heartbeat" })
+        loop.cancel(); await loop.value
+    }
+
+    @Test func previewAndCalibrationNeverSendMotorDirections() async throws {
+        await bridge.setPhysical()
+        let vm = model(); let loop = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive })
+        vm.setDrive(.preview)
+        #expect(await waitUntil { vm.drive == .preview && vm.response?.follow?.ready == true })
+        #expect(await waitUntil { await bridge.last?.action == "heartbeat" })
+        vm.press(.up); vm.setControllerDirs([.left]); vm.setDrive(.auto)
+        vm.calibrate(distance: .nan); vm.calibrate(distance: 0)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(vm.heldDirs.isEmpty)
+        #expect(await bridge.commands.allSatisfy { $0.dirs.isEmpty && $0.drive != .auto && $0.action != "calibrate" })
+        vm.calibrate(distance: 1.5)
+        #expect(await waitUntil { vm.notice == "Calibration saved" && vm.drive == .remote })
+        #expect(await bridge.commands.contains { $0.action == "calibrate" && $0.distanceMeters == 1.5 && $0.drive == nil })
+        loop.cancel(); await loop.value
+    }
+
+    @Test func failedHeartbeatReconnectsWithoutRestartingAuto() async throws {
+        await bridge.setPhysical()
+        let vm = model(retry: .milliseconds(100)); let loop = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive })
+        vm.setDrive(.auto)
+        #expect(await waitUntil { await bridge.last?.action == "heartbeat" })
+        await bridge.failNext(2)
+        #expect(await waitUntil { vm.isHalted })
+        let count = await bridge.count
+        #expect(vm.heldDirs.isEmpty)
+        #expect(await waitUntil { !vm.isHalted && vm.drive == .remote })
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(await bridge.commands.dropFirst(count).allSatisfy { $0.drive != .auto && $0.action != "heartbeat" })
+        loop.cancel(); await loop.value
+    }
+
+    @Test func lateRepliesExpireLocallyAndShutdownWaitsForStop() async {
+        await bridge.setPhysical()
+        var time = 0.0
+        let vm = RemoteViewModel(service: bridge, key: "", physical: true, interval: .seconds(30), now: { time })
+        let loop = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive })
+        time = 2
+        #expect(!vm.canDrive)
+        vm.press(.up); #expect(vm.heldDirs.isEmpty)
+        await vm.shutdown(); await loop.value
+        #expect(!vm.isRunning)
+        #expect(await bridge.last?.action == "stop")
+    }
+
+    @Test func rapidRestartsAndSlowRepliesNeverOverlapRequests() async {
+        await bridge.setPhysical(); await bridge.setLatency(.milliseconds(40))
+        let vm = model()
+        let first = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive })
+        vm.press(.up)
+        #expect(await waitUntil { await bridge.inFlight == 1 })
+        first.cancel()
+        let second = Task { await vm.run() }
+        #expect(await waitUntil { vm.canDrive && vm.heldDirs.isEmpty })
+        second.cancel(); await first.value; await second.value
+        #expect(await bridge.peak == 1)
+        #expect(await bridge.last?.action == "stop")
     }
 }

@@ -14,7 +14,7 @@ struct RootView: View {
 
     /// Identity for a loop that should run only while `tab` is on screen and the app is active.
     private func runKey(_ t: AppTab) -> RunKey {
-        RunKey(active: isActive && tab == t && model.config.isUsable, generation: model.generation)
+        RunKey(active: isActive && !showSettings && tab == t && model.config.isUsable, generation: model.generation)
     }
 
     var body: some View {
@@ -56,10 +56,10 @@ struct RootView: View {
         .onChange(of: tab, initial: true) { _, t in model.alerts.isTabVisible = t == .alerts }
         .onChange(of: model.generation) { model.alerts.isTabVisible = tab == .alerts }
         .sheet(isPresented: $showSettings) {
-            SettingsView(initial: model.config, isFirstRun: false) { model.apply($0) }
+            SettingsView(initial: model.config, isFirstRun: false) { await model.apply($0) }
         }
         .fullScreenCover(isPresented: .constant(!model.config.isUsable)) {
-            SettingsView(initial: model.config, isFirstRun: true) { model.apply($0) }
+            SettingsView(initial: model.config, isFirstRun: true) { await model.apply($0) }
         }
     }
 

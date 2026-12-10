@@ -602,3 +602,7 @@ See its README for APK build/install instructions and connection settings.
 Remote defaults to the simulation bridge. Enable **Drive physical L298N robot**
 in Settings to use the authenticated BOX-3 motor endpoint instead, as described
 under Android manual control above. Installing the app does not flash the boards.
+
+The [iOS companion](ios/README.md) provides the same physical Remote settings,
+editable motor port, manual speed level, Auto following, motor-off Preview and
+camera calibration controls. Both apps retain the simulation bridge mode.

@@ -1,7 +1,9 @@
 # BOX-3 iOS demo app
 
 A SwiftUI app for showing the BOX-3 off from an iPhone: presence and sensors,
-the camera, arrival alerts, and a remote for the person-following simulation.
+the camera, arrival alerts, and remote controls for the simulation or physical
+L298N robot. The Remote screen and settings match Android 1.5, using native
+SwiftUI cards and controls.
 It is not on the App Store; it is sideloaded with a free Apple ID.
 
 | Tab | What it does | Talks to |
@@ -9,7 +11,7 @@ It is not on the App Store; it is sideloaded with a free Apple ID.
 | Home | "Someone is here / Nobody here / Unknown", camera status, temperature (°C and °F) and humidity with the reading age, recent arrivals and departures, and a switch for the light on GPIO38 when the firmware has one. Polls every 3 s while visible. | `GET http://<box3>/status` (Basic auth `box3:<password>`), `POST /light/on` and `/light/off` |
 | Camera | Take photo, Live (one photo after another, with frame counter and seconds per frame), Save to Photos, Share, pinch to zoom. | `GET http://<box3>/photo.jpg` |
 | Alerts | Arrivals from the last 12 h, then new ones as they come in, with the photo when the BOX-3 sent one. A banner and a light haptic for each new arrival while the app is open. | `<ntfy server>/<topic>/json` |
-| Remote | Auto / Remote control, a D-pad that takes forward and a turn at once, speed, controller state, distance to the person, wheel PWM, v and ω, Reset car. A connected game controller drives too. | `POST http://<bridge>/remote/cmd` |
+| Remote | Auto / Remote control, D-pad and gamepad, manual speed level, controller state, camera distance estimate and wheel PWM. Physical mode adds motor-off Preview and per-label camera calibration; simulation retains Reset car. | `POST http://<bridge>/remote/cmd` or authenticated `POST http://<box3>:<motor port>/motor/remote` |
 
 **Demo data** (in Settings) swaps every tab to built-in simulated data that
 never touches the network, so a demo still works if the Wi-Fi fails on stage.
@@ -33,6 +35,19 @@ xcodebuild -scheme BOX3Demo -destination 'platform=iOS Simulator,name=iPhone 16'
 
 Use any installed simulator name (for example `iPhone 17` with Xcode 26).
 Run `xcodegen` again after adding or removing files.
+
+The production remote models, HTTP client and control loop can also be tested
+with Swift 6 on Linux or macOS:
+
+```sh
+cd ios
+swift test
+```
+
+This portable package tests the remote protocol and lifecycle, including physical
+Auto/Preview heartbeats, STOP, calibration, failure recovery and serialized
+requests. It does not build SwiftUI, GameController or Keychain; use the Xcode
+build/test command above for the complete iPhone app and UI verification.
 
 ## Put it on your iPhone with a free Apple ID
 
@@ -82,10 +97,47 @@ Limits of a free Personal Team:
 | ntfy topic (acts as a password) | | Keychain |
 | Bridge address | `192.168.1.20:8765` | UserDefaults |
 | Remote key | `4821` | UserDefaults |
+| Drive physical L298N robot | Off by default | UserDefaults |
+| Motor-control port | `50000` (editable, 1–65535) | UserDefaults |
 
 Plain HTTP is allowed only for local-network addresses
 (`NSAllowsLocalNetworking`). App Transport Security stays on for everything
 else; ntfy.sh is HTTPS.
+
+## Physical robot remote
+
+Enable **Drive physical L298N robot** in Settings. Enter the BOX-3 address and
+web password, and set **Motor-control port** to the firmware's port (50000 by
+default). The bridge address/key are only needed for simulation mode. The
+**Test motor connection (stops motors)** button sends an authenticated STOP;
+it never starts manual motion or following. Demo data still runs locally, and
+connection tests still use the network.
+
+The Remote screen provides the same controls as Android:
+
+- **Remote control**: hold the D-pad or gamepad directions. **Manual speed
+  level** controls the current firmware's continuous 20 kHz PWM, with speed
+  ramps and a bounded startup boost. The 20–100 slider maps to 65–100% running
+  duty, rather than measured speed. Raise the wheels and start low for the first
+  test. Releasing, STOP, leaving Remote, opening Settings or backgrounding sends
+  a stop; the firmware independently stops after 500 ms without a fresh command.
+- **Auto: follow**: uses camera box size to estimate distance, stopping around
+  0.5 m and resuming beyond 0.6 m. Only an explicit selection starts following.
+  The foreground Remote screen sends heartbeats; firmware stops after 1500 ms
+  without one. Reconnecting never restarts Auto or restores held directions.
+- **Camera calibration**: enter a **Known distance (m)** from 0.25 to 5 m, select
+  **Preview (motors off)**, and keep the whole person/face/human box in frame.
+  When ready, **Calibrate detected box** saves that label's scale on the BOX-3
+  and stops Preview. Calibration never starts following; STOP or calibrate before
+  choosing Auto. Physical mode hides simulation-only Reset car.
+
+Telemetry shows the camera estimate, signed wheel PWM, command and readable
+controller states. Missing measurements display a dash. A connected controller
+uses D-pad/left stick, **B** to stop and **L1/R1** to change speed; after B, return
+the stick to neutral before driving again. Physical manual mode has no camera
+collision guard. Changing settings waits for STOP against the old endpoint
+before replacing the services. Saving a port change does not require rebuilding
+or reinstalling the app.
 
 ## The remote and the simulation
 

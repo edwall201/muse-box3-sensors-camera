@@ -5,26 +5,31 @@ struct RemoteView: View {
     let runKey: RunKey
     @State private var controller = GameControllerInput()
     @State private var speed: Double = 60
+    @State private var knownDistance = "1.5"
+    @State private var inputGeneration = 0
 
+    private var physical: Bool { model.physical }
+    private var measuredDistance: Double? {
+        guard let distance = Double(knownDistance.replacingOccurrences(of: ",", with: ".")),
+              distance.isFinite, (0.25...5).contains(distance) else { return nil }
+        return distance
+    }
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                connection
-                drivePicker
-                statusBar
-                DPad(model: model)
-                    .padding(.vertical, 4)
-                hint
-                speedRow
-                wheelBars
-                Button {
-                    model.resetCar()
-                } label: {
-                    Label("Reset car", systemImage: "arrow.counterclockwise")
-                        .frame(maxWidth: .infinity)
+                connectionCard
+                if physical { calibrationCard }
+                Card {
+                    VStack(spacing: 14) {
+                        DPad(model: model).padding(.vertical, 4)
+                        Text("Hold an arrow to drive. You can hold forward and a turn together.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        speedRow
+                        Text("Gamepad: D-pad or left stick · B stops · L1/R1 changes speed")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                telemetryCard
             }
             .padding()
         }
@@ -33,121 +38,150 @@ struct RemoteView: View {
         .navigationTitle("Remote")
         .sensoryFeedback(.impact(weight: .light, intensity: 0.8), trigger: model.presses)
         .task(id: runKey) {
-            guard runKey.active else { return }
-            controller.start { [model] dirs in model.setControllerDirs(dirs) }
+            inputGeneration += 1
+            let token = inputGeneration
+            guard runKey.active else { controller.stop(); return }
+            controller.start(onStop: { [model] in model.stop() },
+                             onSpeed: { [model] step in model.setSpeed(model.speed + step) }) {
+                [model] dirs in model.setControllerDirs(dirs)
+            }
             await model.run()
-            controller.stop()
+            if token == inputGeneration { controller.stop() }
         }
         .onAppear { speed = Double(model.speed) }
+        .onChange(of: model.speed) { _, value in speed = Double(value) }
     }
 
-    private var connection: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(model.problem == nil && model.simReady ? Palette.ok : Palette.bad)
-                .frame(width: 10, height: 10)
-                .accessibilityHidden(true)
-            Text(connectionText)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            if model.isHalted {
-                Button("Retry") { model.retry() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+    private var connectionCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(physical ? "L298N robot remote" : "Simulation remote").font(.headline)
+                    Spacer()
+                    DemoBadge()
+                }
+                Text(physical
+                     ? "Auto estimates distance from the camera's detected box size, stopping around 0.5 m and resuming beyond 0.6 m. Calibrate below for your camera and subject. Keep this screen open; STOP, leaving Remote, or losing the connection ends following."
+                     : "Controls the browser simulation through bridge.py. Physical robot tracking is configured separately.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                HStack {
+                    Button("Auto: follow") { model.setDrive(.auto) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(model.drive == .auto ? Palette.accent : .gray)
+                        .disabled(!model.simReady || model.isHalted || model.telemetry?.state == "stopping" || (physical && model.drive == .preview))
+                    Button("Remote control") { model.setDrive(.remote) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(model.drive == .remote ? Palette.accent : .gray)
+                        .disabled(!model.simReady || model.isHalted)
+                }
+                Text(statusText).font(.title3.bold())
+                    .foregroundStyle(model.isHalted ? Palette.bad : Palette.color(for: model.telemetry?.state))
+                if !model.simReady {
+                    Text(physical ? "Check the BOX-3 address and web password in Settings." : "Open the simulation page on the computer. Directions require telemetry newer than 1.5 s.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else if model.drive == .preview {
+                    Text("Preview keeps the motors off. Calibrate or press STOP, then select Auto: follow.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else if !model.canDrive {
+                    Text(physical && model.drive == .auto
+                         ? "Auto-follow is active. STOP ends following; select Remote control to drive manually."
+                         : "Select Remote control to drive.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let problem = model.problem { NoticeView(text: problem.message) }
+                if let notice = model.notice { Text(notice).foregroundStyle(Palette.ok) }
+                if model.isHalted { Button("Retry") { model.retry() }.buttonStyle(.bordered) }
             }
-            DemoBadge()
         }
     }
-
-    private var connectionText: String {
-        if let problem = model.problem {
-            if case .transport = problem { return "No connection to bridge.py — \(problem.message)" }
-            return problem.message
+    private var statusText: String {
+        guard let state = model.telemetry?.state else {
+            return model.isHalted ? "Connection lost" : physical ? "Waiting for BOX-3" : "Waiting for simulation"
         }
-        if model.simReady { return "Connected" + (model.telemetry?.mode.map { " · \($0) mode" } ?? "") }
-        if model.response != nil { return "Open the simulation page on the computer" }
-        return "Connecting…"
-    }
-
-    private var drivePicker: some View {
-        Picker("Drive", selection: Binding(
-            get: { model.drive ?? .auto },
-            set: { model.setDrive($0) }
-        )) {
-            Text("Auto: follow").tag(DriveMode.auto)
-            Text("Remote control").tag(DriveMode.remote)
+        guard physical else { return state }
+        switch state {
+        case "DRIVING": return "Manual driving"
+        case "STOP", "off": return "Stopped"
+        case "checking", "acquiring": return "Confirming person"
+        case "no_person": return "Looking for a person"
+        case "camera_error": return "Camera unavailable · stopped"
+        case "range_error": return "Camera estimate outside range · stopped"
+        case "box_clipped": return "Center the person in the camera · stopped"
+        case "preview": return "Camera preview · motors off"
+        case "stale": return "Waiting for fresh sensor readings"
+        case "hold": return "Holding distance"
+        case "stopping": return "Stopping following"
+        case "link_timeout": return "Connection lost · following stopped"
+        default: return state
         }
-        .pickerStyle(.segmented)
-        .disabled(!model.simReady)
     }
-
-    private var statusBar: some View {
-        let t = model.telemetry
-        return HStack {
-            Text(t?.state.map { "Controller: \($0)" } ?? "—")
-                .font(.headline)
-                .foregroundStyle(Palette.color(for: t?.state))
-            Spacer()
-            Text(personText(t))
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
+    private var calibrationCard: some View {
+        let camera = model.simReady ? model.response?.follow : nil
+        return Card {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Camera calibration").font(.headline)
+                Text("Distance is approximate and depends on body size and pose. Start Preview with the motors off, stand at a measured distance, and keep the whole detection box inside the image.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(camera?.label.map { "\($0) · \(camera?.calibrated == true ? "calibrated" : "default size estimate")" }
+                     ?? "Waiting for a person, face or human box")
+                if model.drive == .preview {
+                    Text(camera?.ready == true ? "Box fully visible · ready to calibrate"
+                         : "Center yourself and step back until the detected box is fully visible.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading) {
+                    Text("Known distance (m)").font(.subheadline)
+                    TextField("1.5", text: $knownDistance)
+                        .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Known distance in metres")
+                    if !knownDistance.isEmpty && measuredDistance == nil {
+                        Text("Enter a distance from 0.25 to 5 m.").font(.footnote).foregroundStyle(Palette.bad)
+                    }
+                }
+                Button("Preview (motors off)") { model.setDrive(.preview) }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.simReady || model.isHalted || model.drive != .remote || model.telemetry?.state == "stopping")
+                Button("Calibrate detected box") {
+                    if let distance = measuredDistance { model.calibrate(distance: distance) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.simReady || model.isHalted || model.drive != .preview || camera?.ready != true || measuredDistance == nil)
+                Text("Use 0.25–5 m; stand farther back if the full body does not fit. Calibration is saved per label on the BOX-3. It stops Preview and never starts following.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
     }
-
-    private func personText(_ t: RemoteTelemetry?) -> String {
-        guard let t else { return "" }
-        if let d = t.dist { return String(format: "person %.2f m", d) }
-        return t.tracked == true ? "person tracked" : "no person in view"
-    }
-
-    private var hint: some View {
-        let text: String
-        if !model.simReady {
-            text = ""
-        } else if model.canDrive {
-            let cmd = model.telemetry?.cmd ?? "stop"
-            text = cmd != "stop" ? cmd : "Hold an arrow to drive. Hold ▲ and ◀ together to turn while driving."
-        } else {
-            text = "Tap Remote control to drive"
-        }
-        return Text(text)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(minHeight: 20)
-    }
-
     private var speedRow: some View {
-        HStack(spacing: 12) {
-            Text("Speed")
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading) {
+            Text("\(physical ? "Manual speed level" : "Speed") \(Int(speed))%")
+                .font(.subheadline.bold())
             Slider(value: $speed, in: 20...100, step: Double(RemoteViewModel.speedStep))
-                .onChange(of: speed) { _, v in model.setSpeed(Int(v)) }
+                .onChange(of: speed) { _, value in model.setSpeed(Int(value)) }
+                .disabled(physical && model.drive != .remote)
+                .accessibilityLabel(physical ? "Manual speed level" : "Speed")
                 .accessibilityValue("\(Int(speed)) percent")
-            Text("\(Int(speed))%")
-                .font(.body.monospacedDigit())
-                .frame(minWidth: 48, alignment: .trailing)
         }
     }
-
-    private var wheelBars: some View {
+    private var telemetryCard: some View {
         let t = model.telemetry
-        let l = t?.pwmL ?? 0, r = t?.pwmR ?? 0
-        return VStack(alignment: .leading, spacing: 8) {
-            PWMBar(label: "L", value: l, color: Palette.wheelLeft)
-            PWMBar(label: "R", value: r, color: Palette.wheelRight)
-            Text(String(format: "v = %@ m/s    ω = %@ rad/s", signed(t?.v ?? 0, 2), signed(t?.w ?? 0, 2)))
-                .font(.footnote.monospaced())
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(String(format: "Speed %.2f metres per second, turn rate %.2f radians per second",
-                                           t?.v ?? 0, t?.w ?? 0))
+        return Card {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Telemetry").font(.headline)
+                Text("\(physical ? "Camera estimate" : "Person")  \(number(t?.dist, suffix: " m"))")
+                PWMBar(label: "L", value: t?.pwmL, color: Palette.wheelLeft)
+                PWMBar(label: "R", value: t?.pwmR, color: Palette.wheelRight)
+                Text("v  \(number(t?.v, suffix: " m/s"))    ω  \(number(t?.w, suffix: " rad/s"))")
+                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                Text("Command  \(t?.cmd ?? "—")").font(.footnote)
+                if !physical {
+                    Button("Reset car") { model.resetCar() }
+                        .buttonStyle(.bordered).disabled(!model.simReady)
+                }
+            }
         }
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+    private func number(_ value: Double?, suffix: String) -> String {
+        value.map { String(format: "%.2f", $0) + suffix } ?? "—"
     }
 }
 
@@ -155,39 +189,31 @@ func signed(_ v: Double, _ digits: Int = 0) -> String {
     (v >= 0 ? "+" : "−") + String(format: "%.\(digits)f", abs(v))
 }
 
-/// A −100…100 % bar centred on zero, as in remote.html.
 private struct PWMBar: View {
     let label: String
-    let value: Double
+    let value: Double?
     let color: Color
-
     var body: some View {
         HStack(spacing: 8) {
             Text(label).font(.subheadline.bold()).frame(width: 16)
             GeometryReader { geo in
                 let half = geo.size.width / 2
-                let pct = max(-100, min(100, value)) / 100
+                let pct = max(-100, min(100, value ?? 0)) / 100
                 ZStack(alignment: .leading) {
                     Capsule().fill(Palette.grid)
-                    Capsule()
-                        .fill(color)
-                        .frame(width: abs(pct) * half)
+                    Capsule().fill(color).frame(width: abs(pct) * half)
                         .offset(x: pct >= 0 ? half : half + pct * half)
-                    Rectangle()
-                        .fill(Palette.muted)
-                        .frame(width: 1)
-                        .offset(x: half)
+                    Rectangle().fill(Palette.muted).frame(width: 1).offset(x: half)
                 }
                 .animation(.linear(duration: 0.1), value: value)
             }
             .frame(height: 10)
-            Text(signed(value) + "%")
-                .font(.footnote.monospacedDigit())
-                .frame(width: 56, alignment: .trailing)
+            Text(value.map { signed($0) + "%" } ?? "—")
+                .font(.footnote.monospacedDigit()).frame(width: 56, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label == "L" ? "Left wheel" : "Right wheel")
-        .accessibilityValue("\(Int(value)) percent")
+        .accessibilityValue(value.map { "\(Int($0)) percent" } ?? "Unavailable")
     }
 }
 
@@ -210,15 +236,15 @@ private struct DPad: View {
                 Button {
                     model.stop()
                 } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: s * 0.3))
+                    Text("STOP")
+                        .font(.system(size: s * 0.2, weight: .bold))
                         .frame(width: s, height: s)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
                         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color(.separator)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop")
-                .accessibilityHint("Releases every direction")
+                .accessibilityHint("Stops manual driving and automatic following")
                 PadButton(dir: .right, symbol: "arrowtriangle.right.fill", label: "Turn right", model: model, size: s)
             }
             GridRow {
@@ -227,8 +253,6 @@ private struct DPad: View {
                 Color.clear.frame(width: s, height: s)
             }
         }
-        .opacity(model.canDrive ? 1 : 0.35)
-        .animation(.easeOut(duration: 0.2), value: model.canDrive)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Remote control pad")
     }
@@ -253,6 +277,7 @@ private struct PadButton: View {
                         in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(held ? Palette.accent : Color(.separator)))
             .contentShape(RoundedRectangle(cornerRadius: 18))
+            .opacity(model.canDrive ? 1 : 0.35)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { _ in

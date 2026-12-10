@@ -10,7 +10,7 @@ enum Direction: String, CaseIterable, Codable, Sendable, Comparable {
 }
 
 enum DriveMode: String, Codable, Sendable, CaseIterable {
-    case auto, remote
+    case auto, remote, preview
 }
 
 /// `POST /remote/cmd` body, exactly as `simulation/remote.html` sends it.
@@ -21,6 +21,12 @@ struct RemoteCommand: Encodable, Sendable, Equatable {
     /// One-shot fields; omitted from the JSON when `nil`.
     var drive: DriveMode?
     var action: String?
+    var distanceMeters: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case key, dirs, speed, drive, action
+        case distanceMeters = "distance_m"
+    }
 
     static let speedRange = 20...100
 }
@@ -29,16 +35,20 @@ struct RemoteResponse: Decodable, Sendable, Equatable {
     var ok: Bool?
     var telemetry: RemoteTelemetry?
     var ageSeconds: Double?
+    var follow: CameraCalibration?
+    var notice: String?
 
     enum CodingKeys: String, CodingKey {
-        case ok, telemetry
+        case ok, telemetry, follow, notice
         case ageSeconds = "age_s"
     }
 
-    init(ok: Bool? = true, telemetry: RemoteTelemetry?, ageSeconds: Double?) {
+    init(ok: Bool? = true, telemetry: RemoteTelemetry?, ageSeconds: Double?, follow: CameraCalibration? = nil, notice: String? = nil) {
         self.ok = ok
         self.telemetry = telemetry
         self.ageSeconds = ageSeconds
+        self.follow = follow
+        self.notice = notice
     }
 
     init(from decoder: Decoder) throws {
@@ -46,6 +56,8 @@ struct RemoteResponse: Decodable, Sendable, Equatable {
         ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
         telemetry = try? c.decodeIfPresent(RemoteTelemetry.self, forKey: .telemetry)
         ageSeconds = try c.decodeIfPresent(Double.self, forKey: .ageSeconds)
+        follow = try? c.decodeIfPresent(CameraCalibration.self, forKey: .follow)
+        notice = try? c.decodeIfPresent(String.self, forKey: .notice)
     }
 
     /// The simulation page stopped posting telemetry (or never has).
@@ -53,7 +65,21 @@ struct RemoteResponse: Decodable, Sendable, Equatable {
 
     var isFresh: Bool {
         guard telemetry != nil, let ageSeconds else { return false }
-        return ageSeconds <= Self.staleAfterSeconds
+        return ageSeconds.isFinite && ageSeconds >= 0 && ageSeconds <= Self.staleAfterSeconds
+    }
+}
+
+struct CameraCalibration: Decodable, Sendable, Equatable {
+    var ready: Bool?
+    var label: String?
+    var calibrated: Bool?
+    var width: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case ready = "calibration_ready"
+        case label = "box_label"
+        case calibrated
+        case width = "box_width"
     }
 }
 

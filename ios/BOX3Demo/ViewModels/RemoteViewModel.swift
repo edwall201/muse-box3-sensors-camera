@@ -1,185 +1,180 @@
 import Foundation
 import Observation
 
-/// Drives the person-following simulation through bridge.py, the same way
-/// `simulation/remote.html` does: the held directions go out every 100 ms and
-/// right away on any change, and each reply carries the page's telemetry. The
-/// page stops the car when commands stop for 0.6 s; this model also sends an
-/// explicit stop whenever it stops sending.
+/// Commands are serialized; a new screen loop waits for the previous STOP.
 @MainActor
 @Observable
 final class RemoteViewModel {
     static let speedStep = 10
-
     private(set) var response: RemoteResponse?
     private(set) var problem: ServiceError?
+    private(set) var notice: String?
     private(set) var touchDirs: Set<Direction> = []
     private(set) var controllerDirs: Set<Direction> = []
     private(set) var speed = 60
-    /// The command loop is running (tab visible, app active).
     private(set) var isRunning = false
-    /// A request failed: the car was told to stop and the 100 ms loop is paused;
-    /// a slow retry probes until the bridge answers again.
     private(set) var isHalted = false
-    /// Bumped on each new press; drives the haptic tick.
     private(set) var presses = 0
-
+    let physical: Bool
     private let service: any BridgeService
     private let key: String
     private let interval: Duration
     private let retryInterval: Duration
+    private let now: () -> TimeInterval
+    private var receivedAt: TimeInterval = 0
     private var pendingDrive: DriveMode?
     private var pendingAction: String?
-    private var busy = false
-    private var again = false
+    private var pendingCalibration: Double?
+    private var autoRequested = false
+    private var generation = 0
+    private var loopTask: Task<Void, Never>?
+    private var sleeper: Task<Void, Never>?
+    private var wakePending = false
 
-    init(service: any BridgeService, key: String,
-         interval: Duration = .milliseconds(100), retryInterval: Duration = .seconds(2)) {
-        self.service = service
-        self.key = key
-        self.interval = interval
-        self.retryInterval = retryInterval
+    init(service: any BridgeService, key: String, physical: Bool = false,
+         interval: Duration = .milliseconds(100), retryInterval: Duration = .seconds(2),
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.service = service; self.key = key; self.physical = physical
+        self.interval = interval; self.retryInterval = retryInterval; self.now = now
     }
-
-    // MARK: State for the screen
-
     var heldDirs: Set<Direction> { touchDirs.union(controllerDirs) }
-
-    /// The simulation page is open and posting telemetry.
-    var simReady: Bool { response?.isFresh ?? false }
-
+    /// Includes local elapsed time, so a stalled request cannot keep input armed.
+    var simReady: Bool {
+        guard let response, response.isFresh, let age = response.ageSeconds else { return false }
+        return age + max(0, now() - receivedAt) <= RemoteResponse.staleAfterSeconds
+    }
     var telemetry: RemoteTelemetry? { simReady ? response?.telemetry : nil }
-
-    var canDrive: Bool { simReady && telemetry?.driveMode == .remote }
-
+    var canDrive: Bool { isRunning && !isHalted && simReady && telemetry?.driveMode == .remote }
     var drive: DriveMode? { telemetry?.driveMode }
 
-    // MARK: Loop
-
-    /// Sends commands until the calling task is cancelled, then stops the car.
     func run() async {
-        guard !isRunning else { return }
-        isRunning = true
-        let clock = ContinuousClock()
-        while !Task.isCancelled {
-            if isHalted {
-                // Nothing is sent until the retry is due, unless Retry succeeds first.
-                let due = clock.now.advanced(by: retryInterval)
-                while isHalted && clock.now < due && !Task.isCancelled {
-                    try? await clock.sleep(for: interval)
+        let previous = loopTask
+        previous?.cancel(); sleeper?.cancel()
+        generation += 1
+        let token = generation
+        isRunning = true; response = nil
+        touchDirs = []; controllerDirs = []
+        pendingDrive = nil; pendingAction = "stop"; pendingCalibration = nil
+        autoRequested = false; notice = nil
+        let task = Task { @MainActor [self] in
+            await previous?.value
+            while !Task.isCancelled && token == generation {
+                wakePending = false
+                if !canDrive { touchDirs = []; controllerDirs = [] }
+                let command = nextCommand()
+                do {
+                    let result = try await service.send(command)
+                    guard token == generation, !Task.isCancelled else { break }
+                    let changedMode = result.telemetry?.drive != response?.telemetry?.drive
+                    response = result; receivedAt = now()
+                    if !result.isFresh || changedMode { touchDirs = []; controllerDirs = [] }
+                    if result.telemetry?.driveMode != .auto && result.telemetry?.driveMode != .preview { autoRequested = false }
+                    if let message = result.notice { notice = message }
+                    problem = nil; isHalted = false
+                } catch {
+                    guard token == generation, !Task.isCancelled else { break }
+                    problem = ServiceError.from(error); isHalted = true
+                    touchDirs = []; controllerDirs = []
+                    pendingDrive = nil; pendingAction = "stop"; pendingCalibration = nil
+                    autoRequested = false
+                    await finalStop()
                 }
-                if Task.isCancelled { break }
-                if isHalted { await send() }
-                continue
+                guard token == generation, !Task.isCancelled else { break }
+                if wakePending { continue }
+                let duration = isHalted ? retryInterval : interval
+                let sleep = Task { _ = try? await Task.sleep(for: duration) }
+                sleeper = sleep
+                await sleep.value
+                sleeper = nil
             }
-            let next = clock.now.advanced(by: interval)
-            await send()
-            try? await clock.sleep(until: next)
+            await finalStop()
+            if token == generation {
+                isRunning = false; autoRequested = false
+                touchDirs = []; controllerDirs = []
+            }
         }
-        isRunning = false
-        await stopCar()
+        loopTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+            Task { @MainActor [weak self] in
+                if self?.generation == token { self?.sleeper?.cancel() }
+            }
+        }
     }
-
-    /// Clears every held direction and sends one empty command, best effort. Runs
-    /// outside the cancelled task so the request is not cancelled with it.
-    func stopCar() async {
-        touchDirs = []
-        controllerDirs = []
-        let command = RemoteCommand(key: key, dirs: [], speed: speed)
+    /// Changing settings must await STOP against the old service first.
+    func shutdown() async {
+        generation += 1
+        isRunning = false; autoRequested = false
+        touchDirs = []; controllerDirs = []
+        pendingDrive = nil; pendingAction = nil; pendingCalibration = nil
+        loopTask?.cancel(); sleeper?.cancel()
+        await loopTask?.value
+    }
+    private func finalStop() async {
         let service = service
+        let command = RemoteCommand(key: key, dirs: [], speed: speed, action: "stop")
+        // This unstructured task survives cancellation of the screen task.
         await Task { _ = try? await service.send(command) }.value
     }
-
-    private func command() -> RemoteCommand {
-        let dirs = isRunning && !isHalted && canDrive ? heldDirs.sorted() : []
-        defer { pendingDrive = nil; pendingAction = nil }
-        return RemoteCommand(key: key, dirs: dirs, speed: speed, drive: pendingDrive, action: pendingAction)
+    private func nextCommand() -> RemoteCommand {
+        let action = pendingAction ?? (physical && autoRequested && pendingDrive == nil && !isHalted && simReady
+            && (drive == .auto || drive == .preview) ? "heartbeat" : nil)
+        let dirs = canDrive && pendingDrive == nil && action == nil ? heldDirs.sorted() : []
+        if let mode = pendingDrive { autoRequested = physical && (mode == .auto || mode == .preview) }
+        let command = RemoteCommand(key: key, dirs: dirs, speed: speed, drive: pendingDrive,
+                                    action: action, distanceMeters: pendingCalibration)
+        pendingDrive = nil; pendingAction = nil; pendingCalibration = nil
+        return command
     }
-
-    /// One request at a time; a change while one is in flight is sent when it returns.
-    func send() async {
-        if busy { again = true; return }
-        busy = true
-        defer { busy = false }
-        repeat {
-            again = false
-            do {
-                response = try await service.send(command())
-                problem = nil
-                isHalted = false
-            } catch {
-                guard isRunning, !Task.isCancelled else { return }
-                fail(error)
-                return
-            }
-        } while again
-    }
-
-    private func fail(_ error: ServiceError) {
-        problem = error
-        guard !isHalted else { return }
-        isHalted = true
-        touchDirs = []
-        controllerDirs = []
-        let command = RemoteCommand(key: key, dirs: [], speed: speed)
-        let service = service
-        Task { _ = try? await service.send(command) }
-    }
-
-    private func sendNow() {
+    private func wake() {
         guard isRunning else { return }
-        Task { await send() }
+        wakePending = true; sleeper?.cancel()
     }
-
-    // MARK: Input
-
     func press(_ dir: Direction) {
-        guard isRunning, canDrive, !touchDirs.contains(dir) else { return }
-        touchDirs.insert(dir)
-        presses += 1
-        sendNow()
+        guard canDrive, !touchDirs.contains(dir) else { return }
+        touchDirs.insert(dir); presses += 1; wake()
     }
-
     func release(_ dir: Direction) {
         guard touchDirs.remove(dir) != nil else { return }
-        sendNow()
+        wake()
     }
-
     func setControllerDirs(_ dirs: Set<Direction>) {
         let next = canDrive ? dirs : []
         guard next != controllerDirs else { return }
         if !next.subtracting(controllerDirs).isEmpty { presses += 1 }
-        controllerDirs = next
-        sendNow()
+        controllerDirs = next; wake()
     }
-
     func stop() {
-        touchDirs = []
-        controllerDirs = []
-        presses += 1
-        sendNow()
+        touchDirs = []; controllerDirs = []; presses += 1
+        pendingDrive = nil; pendingAction = "stop"; pendingCalibration = nil
+        autoRequested = false; notice = nil; wake()
     }
-
     func setDrive(_ mode: DriveMode) {
-        if mode == .auto { touchDirs = []; controllerDirs = [] }
-        pendingDrive = mode
-        sendNow()
+        guard isRunning, simReady, !isHalted else { return }
+        if mode == .preview && (!physical || drive != .remote || telemetry?.state == "stopping") { return }
+        if physical && mode == .auto && (drive == .preview || telemetry?.state == "stopping") { return }
+        touchDirs = []; controllerDirs = []
+        autoRequested = false; notice = nil
+        pendingDrive = mode; pendingAction = nil; pendingCalibration = nil; wake()
     }
-
+    func calibrate(distance: Double) {
+        guard physical, isRunning, simReady, !isHalted, drive == .preview,
+              response?.follow?.ready == true, distance.isFinite, (0.25...5).contains(distance) else { return }
+        touchDirs = []; controllerDirs = []
+        autoRequested = false; pendingDrive = nil; pendingAction = "calibrate"
+        pendingCalibration = distance; notice = nil; wake()
+    }
     func setSpeed(_ value: Int) {
-        let snapped = min(max(Int((Double(value) / Double(Self.speedStep)).rounded()) * Self.speedStep,
-                              RemoteCommand.speedRange.lowerBound), RemoteCommand.speedRange.upperBound)
+        let snapped = min(max(Int((Double(value) / Double(Self.speedStep)).rounded()) * Self.speedStep, 20), 100)
         guard snapped != speed else { return }
-        speed = snapped
-        sendNow()
+        speed = snapped; wake()
     }
-
     func resetCar() {
-        pendingAction = "reset"
-        sendNow()
+        guard !physical else { return }
+        touchDirs = []; controllerDirs = []
+        pendingAction = "reset"; wake()
     }
-
-    func retry() {
-        sendNow()
-    }
+    func retry() { wake() }
 }

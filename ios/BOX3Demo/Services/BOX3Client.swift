@@ -10,12 +10,6 @@ protocol BOX3Service: Sendable {
     func setLight(on: Bool) async throws(ServiceError) -> Bool
 }
 
-/// Result of a Settings "Test connection" button.
-struct ConnectionTestResult: Sendable, Equatable {
-    var ok: Bool
-    var text: String
-}
-
 struct LiveBOX3Client: BOX3Service {
     let baseURL: URL?
     let password: String

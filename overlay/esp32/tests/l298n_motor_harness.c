@@ -9,6 +9,21 @@ static unsigned elapsed, pending, waits, cancel_wait, fail_enable, fail_channel;
 static unsigned enables[CHANNEL_COUNT], began[CHANNEL_COUNT][2], ended[CHANNEL_COUNT][2];
 static void (*worker)(void *);
 static jmp_buf worker_idle;
+static int pwm_gpio[8];
+static int pwm_timer_fail;
+int64_t esp_timer_get_time(void) { return (int64_t)elapsed * 1000; }
+int ledc_timer_config(const ledc_timer_config_t *c) {
+    assert(c->timer_num == 2 && c->freq_hz == 20000 && c->duty_resolution == 10); return pwm_timer_fail ? ESP_FAIL : ESP_OK;
+}
+int ledc_channel_config(const ledc_channel_config_t *c) {
+    assert(c->channel >= 6 && c->channel <= 7 && c->timer_sel == 2 && c->duty == 0);
+    pwm_gpio[c->channel] = c->gpio_num; return ESP_OK;
+}
+int ledc_set_duty(int mode, int channel, uint32_t duty) {
+    assert(mode == 0 && channel >= 6 && channel <= 7 && duty <= 1023);
+    return gpio_set_level(pwm_gpio[channel], duty != 0);
+}
+int ledc_update_duty(int mode, int channel) { assert(mode == 0 && channel >= 6 && channel <= 7); return ESP_OK; }
 #if REMOTE_TEST
 static int remote_a, remote_b;
 #endif
@@ -202,7 +217,9 @@ int main(void)
     assert(l298n_motor_test_stop() == ESP_ERR_INVALID_STATE);
     config_fail = 1;
     assert(l298n_motor_init() == ESP_FAIL && levels[ENA] == 0);
-    config_fail = 0; create_fail = 1;
+    config_fail = 0; pwm_timer_fail = 1;
+    assert(l298n_motor_init() == ESP_FAIL && !atomic_load(&s_ready) && levels[ENA] == 0);
+    pwm_timer_fail = 0; create_fail = 1;
     assert(l298n_motor_init() == ESP_ERR_NO_MEM && levels[ENA] == 0);
     create_fail = 0;
     l298n_motor_start();

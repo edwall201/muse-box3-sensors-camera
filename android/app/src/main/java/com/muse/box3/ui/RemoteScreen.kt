@@ -38,6 +38,8 @@ import java.util.Locale
                 FilterChip(selected = telemetry?.drive == "remote", onClick = { controller.drive("remote") }, label = { Text("Remote control") }, enabled = active && fresh && !state.halted)
             }
             val status = if (physical) when (telemetry?.state) {
+                "DRIVING" -> "Manual driving"
+                "STOP" -> "Stopped"
                 "checking", "acquiring" -> "Confirming person"
                 "no_person" -> "Looking for a person"
                 "camera_error" -> "Camera unavailable · stopped"
@@ -92,7 +94,7 @@ import java.util.Locale
                 Pad("↓", "Reverse", "down", canDrive, controller)
             }
             Text("Hold an arrow to drive. You can hold forward and a turn together.", style = MaterialTheme.typography.bodySmall)
-            Text(if (physical) "Manual pulse length ${state.speed}% of 60 ms" else "Speed ${state.speed}%", style = MaterialTheme.typography.titleSmall)
+            Text(if (physical) "Manual speed level ${state.speed}%" else "Speed ${state.speed}%", style = MaterialTheme.typography.titleSmall)
             Slider(value = state.speed.toFloat(), onValueChange = { controller.speed(it.toInt()) }, valueRange = 20f..100f, steps = 7,
                 enabled = !physical || telemetry?.drive == "remote")
             Text("Gamepad: D-pad or left stick · B stops · L1/R1 changes speed", style = MaterialTheme.typography.bodySmall)

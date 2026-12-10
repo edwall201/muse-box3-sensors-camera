@@ -306,6 +306,10 @@ static esp_err_t motor_follow_reply_notice(httpd_req_t *req, const char *notice)
     cJSON_AddStringToObject(telemetry, "state", preview ? "preview" : !enabled && running ? "stopping" : state ? state : "off");
     cJSON_AddStringToObject(telemetry, "cmd", preview ? "preview" : enabled ? "following" : "stop");
     cJSON_AddBoolToObject(telemetry, "tracked", enabled && x >= 0);
+    const cJSON *left_pwm = cJSON_GetObjectItemCaseSensitive(follow, "pwm_left");
+    const cJSON *right_pwm = cJSON_GetObjectItemCaseSensitive(follow, "pwm_right");
+    if (cJSON_IsNumber(left_pwm)) cJSON_AddNumberToObject(telemetry, "pwmL", left_pwm->valuedouble);
+    if (cJSON_IsNumber(right_pwm)) cJSON_AddNumberToObject(telemetry, "pwmR", right_pwm->valuedouble);
     if (mm > 0) cJSON_AddNumberToObject(telemetry, "dist", mm / 1000);
     else cJSON_AddNullToObject(telemetry, "dist");
     cJSON_AddItemToObject(reply, "follow", follow);
@@ -320,7 +324,7 @@ static esp_err_t motor_follow_reply_notice(httpd_req_t *req, const char *notice)
 }
 static esp_err_t motor_follow_reply(httpd_req_t *req) { return motor_follow_reply_notice(req, NULL); }
 #endif
-/* Manual pulses and following controls. No camera request participates
+/* Manual PWM and following controls. No camera request participates
  * in the motor deadline. Basic auth and X-BOX3 match the light control. */
 static esp_err_t motor_remote_handler(httpd_req_t *req)
 {
@@ -415,15 +419,17 @@ static esp_err_t motor_remote_handler(httpd_req_t *req)
     int a = forward - turn, b = forward + turn;
     a = a > 0 ? 1 : a < 0 ? -1 : 0;
     b = b > 0 ? 1 : b < 0 ? -1 : 0;
-    esp_err_t err = l298n_motor_remote_pulse(a, b, percent * 60 / 100);
+    esp_err_t err = l298n_motor_remote_drive(a, b, percent);
     if (err != ESP_OK) return unavailable(req, "Motor busy or unavailable; stop following before manual driving");
 #if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
     if (!a && !b && person_follow_camera_in_use()) return motor_follow_reply(req);
 #endif
     char reply[256];
     snprintf(reply, sizeof(reply), "{\"ok\":true,\"age_s\":0,\"telemetry\":{\"drive\":\"remote\","
-             "\"state\":\"%s\",\"cmd\":\"A %d / B %d\",\"speed\":%u}}",
-             a || b ? "PULSE" : "STOP", a, b, percent);
+             "\"state\":\"%s\",\"cmd\":\"A %d / B %d\",\"speed\":%u,"
+             "\"pwmL\":%d,\"pwmR\":%d,\"motor_control\":\"pwm\",\"command_timeout_ms\":%u}}",
+             a || b ? "DRIVING" : "STOP", a, b, percent,
+             l298n_motor_remote_duty(0), l298n_motor_remote_duty(1), L298N_REMOTE_FRESH_MS);
     no_store(req);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, reply, HTTPD_RESP_USE_STRLEN);

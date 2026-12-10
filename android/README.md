@@ -89,12 +89,25 @@ on port 50000 by default; a bridge and remote key are not needed. The saved
 for both connection tests and driving without rebuilding/reinstalling the APK.
 Motor control runs separately from port-80 photo/detection requests. Raise the wheels for the first
 test. **Test motor connection** sends a stop. Hold directional buttons for
-repeated bounded pulses; releasing, STOP, or leaving Remote sends a stop.
-Each motor pulse independently ends within 60 ms, with a 20 ms disabled interval
-before it. The pulse-length slider changes duration, not measured motor speed.
+continuous 20 kHz PWM; releasing, STOP, or leaving Remote sends a stop.
+Manual control runs every 20 ms and stops independently after 500 ms without
+a fresh direction command. A timeout requires a stop before motion can restart.
+The **Manual speed level** slider maps 20–100 to 65–100% running duty; it is not
+measured wheel speed. Each start gets a bounded 100 ms full-duty boost, then
+changes slew at 100 percentage points per second. Reversals ramp both sides
+to zero and leave both bridges off for 20 ms before changing polarity.
+Stop/fault/timeout bypasses the ramp. Older APKs remain compatible, with their
+former pulse-length slider now controlling the speed level. Version 1.5 updates
+the label and shows manual PWM telemetry.
 Select **Auto: follow** to use camera box size (no VL53L0X reading): stop around 0.5 m,
 resume beyond 0.6 m, and hold when the person or valid sensor readings are
-missing. Keep Remote visible; leaving it, STOP, network errors or backgrounding
+missing. Automatic motion uses continuous 20 kHz PWM, updated every 20 ms with
+a 100 ms full-duty startup boost per wheel, followed by slewing to 65–85%
+forward goals (lower for steering), while the camera samples independently.
+Stop interrupts the boost immediately. Both missing app
+heartbeats and stale camera goals stop automatic PWM after 1500 ms. The existing
+app displays left/right PWM; no app reinstall is needed for this firmware change.
+Keep Remote visible; leaving it, STOP, network errors or backgrounding
 send a stop. The firmware also expires an app-started follower after 1500 ms
 without a heartbeat. It never restarts automatically on reconnect. Remote
 control switches back to manual; simulation reset remains unavailable on the
@@ -161,10 +174,9 @@ retry every 2 seconds. Leaving the screen, opening Settings, pausing the app or
 changing modes clears held directions; leaving/pausing also sends a best-effort
 stop. The simulation's existing 0.6-second watchdog handles lost connections.
 
-**Remote controls the browser simulation, not the L298N robot motors.** The
-physical robot's `>follow_start`/`>follow_stop` commands currently exist only on
-the BOX-3 USB console. This app does not add motor-control HTTP endpoints or
-change any firmware.
+These bridge instructions control the browser simulation. Enable **Drive
+physical L298N robot** to use the separate BOX-3 motor endpoint described above;
+manual PWM has its own 500 ms watchdog, independent of the browser bridge.
 
 ## Tests and layout
 

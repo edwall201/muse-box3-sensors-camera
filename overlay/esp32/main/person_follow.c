@@ -18,8 +18,8 @@
 #include "grove_camera.h"
 #include "l298n_motor.h"
 
-/* Motor pulses finish before any sensor operation begins. Full supply voltage
- * for 60 ms, NOT calibrated speed control. Coast distance is chassis dependent. */
+/* Camera sampling publishes goals; the motor task independently runs PWM,
+ * acceleration limits and freshness/heartbeat watchdogs every 20 ms. */
 #define STOP_MM 500
 #define RESUME_MM 600
 #define MAX_MM 5000
@@ -178,6 +178,7 @@ bool person_follow_remote_heartbeat(void)
 {
     if (!atomic_load(&s_network_lease) || !enabled()) return false;
     atomic_store(&s_heartbeat_ms, (uint32_t)(esp_timer_get_time() / 1000));
+    l298n_motor_follow_heartbeat();
     return true;
 }
 
@@ -187,7 +188,7 @@ void person_follow_stop(void)
     atomic_store(&s_enabled, false);
     l298n_motor_test_stop();
     // Release motor ownership without waiting for an in-flight camera request.
-    // The old sensor task checks enabled() before it can issue another pulse.
+    // The old sensor task checks enabled() before publishing another PWM goal.
     l298n_motor_follow_end();
     atomic_store(&s_state, OFF);
 }
@@ -198,7 +199,10 @@ cJSON *person_follow_status(void)
     if (!status) return NULL;
     cJSON_AddBoolToObject(status, "enabled", enabled());
     cJSON_AddBoolToObject(status, "running", atomic_load(&s_running));
-    cJSON_AddStringToObject(status, "state", state_names[atomic_load(&s_state)]);
+    int state = atomic_load(&s_state);
+    if (enabled() && !atomic_load(&s_preview) && l298n_motor_follow_stale() &&
+        (state == FORWARD || state == LEFT || state == RIGHT)) state = STALE;
+    cJSON_AddStringToObject(status, "state", state_names[state]);
     cJSON_AddNumberToObject(status, "distance_mm", atomic_load(&s_distance));
     cJSON_AddNumberToObject(status, "x_percent", atomic_load(&s_x_percent));
     int profile = 1; unsigned width = 0;
@@ -212,18 +216,42 @@ cJSON *person_follow_status(void)
         cJSON_AddBoolToObject(status, "calibrated", atomic_load(&s_k_micros[profile]) != 0);
     }
     cJSON_AddBoolToObject(status, "calibration_ready", preview && ready);
+    cJSON_AddStringToObject(status, "motor_control", "pwm");
+    cJSON_AddNumberToObject(status, "pwm_hz", L298N_PWM_HZ);
+    cJSON_AddNumberToObject(status, "startup_boost_ms", L298N_FOLLOW_START_MS);
+    cJSON_AddNumberToObject(status, "control_period_ms", 20);
+    cJSON_AddNumberToObject(status, "camera_timeout_ms", L298N_FOLLOW_FRESH_MS);
+    cJSON_AddNumberToObject(status, "pwm_left", l298n_motor_duty(s_a_left ? 0 : 1));
+    cJSON_AddNumberToObject(status, "pwm_right", l298n_motor_duty(s_a_left ? 1 : 0));
     return status;
+}
+
+static void wheel_goals(double x, unsigned mm, unsigned *left, unsigned *right)
+{
+    unsigned extra = mm > RESUME_MM ? mm - RESUME_MM : 0;
+    if (extra > 1000) extra = 1000;
+    // Initial open-loop range: 65% near the hold band, up to 85% at distance.
+    // These are duty percentages, not calibrated wheel speeds.
+    double base = 65 + extra * .02;
+    double turn = fabs(x - .5) < .04 ? 0 : (x - .5) / .3;
+    if (turn < -1) turn = -1;
+    if (turn > 1) turn = 1;
+    *left = (unsigned)lround(base * (turn < 0 ? 1 + turn : 1));
+    *right = (unsigned)lround(base * (turn > 0 ? 1 - turn : 1));
+    // Avoid commanding a weak, stalled inner wheel during moderate turns.
+    // A full turn can still stop one side completely.
+    if (*left && *left < 50) *left = 50;
+    if (*right && *right < 50) *right = 50;
 }
 
 static void follow_worker(void *unused)
 {
     (void)unused;
     follow_control_t control = {.holding = true};
+    uint32_t last_target_ms = 0;
+    bool had_target = false;
     while (enabled()) {
-        // The motor worker has already disabled both bridges before clearing
-        // pulsing. Camera waits/timeouts can never prolong powered motion.
-        while (l298n_motor_follow_pulsing()) vTaskDelay(pdMS_TO_TICKS(10) + 1);
-        if (!enabled()) break;
+        // Camera I/O can block; PWM and its watchdog run in another task.
         const char *error = NULL;
         int64_t began = esp_timer_get_time();
         cJSON *payload = grove_camera_detect(&error);
@@ -236,22 +264,26 @@ static void follow_worker(void *unused)
         unsigned mm = found && !target.clipped ? camera_distance_mm(&target) : 0;
         atomic_store(&s_distance, mm);
         atomic_store(&s_x_percent, found ? (int)(target.x * 100) : -1);
+        uint32_t at = (uint32_t)(esp_timer_get_time() / 1000);
+        if (had_target && (uint32_t)(at - last_target_ms) > L298N_FOLLOW_FRESH_MS) {
+            control.hits = 0; control.holding = true;
+        }
+        if (found && mm) { had_target = true; last_target_ms = at; }
         follow_state_t state;
         if (!camera_ok) { state = CAMERA_ERROR; control.hits = 0; control.holding = true; }
         else if (found && target.clipped) { state = BOX_CLIPPED; control.hits = 0; control.holding = true; }
         else state = decide(&control, found, target.x, mm, (esp_timer_get_time() - began) / 1000);
         atomic_store(&s_state, state);
-        if (!atomic_load(&s_preview) && (state == FORWARD || state == LEFT || state == RIGHT)) {
-            // Turn by driving only the outside wheel group forward.
-            bool left = state != LEFT, right = state != RIGHT;
-            if (l298n_motor_follow_pulse(s_a_left ? left : right, s_a_left ? right : left) != ESP_OK) {
+        if (!atomic_load(&s_preview)) {
+            unsigned left = 0, right = 0;
+            if (state == FORWARD || state == LEFT || state == RIGHT) wheel_goals(target.x, mm, &left, &right);
+            if (l298n_motor_follow_drive(s_a_left ? left : right, s_a_left ? right : left) != ESP_OK) {
                 atomic_store(&s_state, MOTOR_ERROR);
                 break;
             }
         }
-        // At least 100 ms between decisions, with a fresh camera estimate
-        // required before the next pulse. No automatic reverse/search motion.
-        vTaskDelay(pdMS_TO_TICKS(100) + 1);
+        // Yield briefly, then sample again independently of motor timing.
+        vTaskDelay(pdMS_TO_TICKS(20) + 1);
     }
     if (!atomic_load(&s_enabled)) atomic_store(&s_state, OFF);
     else if (!lease_valid()) atomic_store(&s_state, LINK_TIMEOUT);
@@ -288,6 +320,7 @@ static esp_err_t start_session(bool network_lease, bool preview)
     atomic_store(&s_preview, preview);
     cache_target(NULL);
     atomic_store(&s_heartbeat_ms, (uint32_t)(esp_timer_get_time() / 1000));
+    l298n_motor_follow_require_lease(network_lease);
     atomic_store(&s_enabled, true);
     atomic_store(&s_running, true);
     if (generation != atomic_load(&s_stop_generation)) {

@@ -387,7 +387,7 @@ index f70c11d..00744cd 100644
 +        depends on HOMEHUB_BOX3_GROVE_CAMERA && HOMEHUB_BOX3_L298N_CHANNEL_B
 +        default n
 +        help
-+            USB >follow_start or Android Auto enables short steering pulses.
++            USB >follow_start or Android Auto enables camera-guided PWM.
 +            Stops at 500 mm and resumes beyond 600 mm. Never starts at boot.
 +            STOP cancels; Android starts require a continuing app heartbeat.
 +

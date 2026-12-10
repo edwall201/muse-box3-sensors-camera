@@ -61,7 +61,9 @@ esp_err_t httpd_resp_set_type(httpd_req_t *req, const char *type);
 esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *value);
 esp_err_t httpd_resp_send(httpd_req_t *req, const char *buf, ssize_t len);
 int httpd_req_recv(httpd_req_t *req, char *buf, size_t len);
-esp_err_t l298n_motor_remote_pulse(int, int, unsigned);
+#define L298N_REMOTE_FRESH_MS 500U
+esp_err_t l298n_motor_remote_drive(int, int, unsigned);
+int l298n_motor_remote_duty(unsigned);
 esp_err_t person_follow_start(bool);
 esp_err_t person_follow_preview_start(void);
 esp_err_t person_follow_calibrate(double, const char **);

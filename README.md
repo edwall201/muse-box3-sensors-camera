@@ -211,19 +211,26 @@ then hold an arrow in Remote. Forward/reverse drive both sides; left/right
 pivot in place; forward plus a turn drives the outside side. Channel A is
 the left side, with the existing channel-B polarity inversion preserved.
 STOP, releasing the controls, leaving Remote, or backgrounding the app sends
-a stop. The motor task also ends each pulse independently after at most 60 ms,
-so network loss cannot leave an energized drive command running indefinitely.
+a stop. Independently, the motor task stops if no fresh manual direction command
+arrives for **500 ms**. A timed-out session rejects motion until a stop is received;
+the app clears held inputs on failures and requires another press after reconnecting.
 
-This first manual implementation uses repeated full-voltage pulses with a
-20 ms disabled interval before each pulse. The **Pulse length** slider selects
-20–100% of 60 ms; it does not represent measured speed or continuous PWM.
+Manual driving uses continuous **20 kHz PWM**, maintained by a **20 ms** motor
+loop between the app's direction refreshes. The **Manual speed level** slider
+maps 20–100 to 65–100% running duty so low settings retain starting torque;
+it is not measured wheel speed. Starting gets a bounded 100 ms full-duty boost,
+then duty changes slew at 100 percentage points per second. Changing direction
+ramps both sides to zero and leaves both bridges disabled for 20 ms before
+switching polarity. Releasing, STOP, faults and the command timeout bypass the ramp.
+Older APKs also work; their former pulse-length slider now controls this speed level.
 It does not use person detection or distance to prevent manual collisions.
-Motor testing, following, and manual pulses share exclusive motor ownership.
+Motor testing, following, and manual driving share exclusive motor ownership.
 In the physical Remote tab, **Auto: follow** explicitly starts the camera-only
 controller. **Remote control** or **STOP** ends following before manual driving.
 Auto holds at 500 mm and resumes beyond 600 mm. Keep the Remote screen open:
 the app sends heartbeats, and the robot stops following if none arrive for
-1500 ms. Every motor pulse still ends independently within 60 ms. Following
+1500 ms. Manual PWM has a 500 ms command timeout; automatic PWM has its
+own 1500 ms camera/app watchdog checked every 20 ms. Following
 never starts at boot, on reconnect, or merely by opening Remote.
 
 Firmware provides authenticated `POST /motor/remote` on **port 50000**, with
@@ -363,9 +370,9 @@ Only do this after checking what that class represents; `>follow_label=` restore
 the default labels. This selects a detection, not a particular person's identity;
 it may switch targets when multiple people are visible.
 
-The horizontal box centre determines steering: left of 40% turns left, right
-of 60% turns right, otherwise both sides move forward. Turning drives only the
-outside wheel group forward. **Channel A is assumed to drive the left side**,
+The horizontal box centre determines proportional steering, with a deadband
+within 4% of the centre. Turning slows the inside wheel group; at the strongest
+turn it stops that side. **Channel A is assumed to drive the left side**,
 viewed from behind facing forward. While following is stopped:
 
 ```text
@@ -386,13 +393,27 @@ The camera's estimated distance gates all motion, including turns:
   estimated distance over 5 m, or a camera check taking over 2 seconds:**
   remain stopped. Require two consecutive acceptable checks before moving.
 
-The motor worker applies at most a **60 ms forward pulse**, then disables both
-bridges. The controller waits for that pulse to finish before any camera/I²C
-operation, so a stalled sensor cannot leave the wheels powered. Every next
-pulse needs a new camera estimate. There is at least a 100 ms loop
-pause, plus sensor processing time. This initial implementation moves in short
-steps at full supply voltage; it does not yet provide continuous PWM speed
-control, calibrated wheel speed, automatic reversing or search turns.
+Automatic following uses **continuous 20 kHz hardware PWM** on ENA/ENB, with
+LEDC timer 2 and channels 6/7; the LCD keeps timer 1/channel 1. A dedicated
+motor loop runs every **20 ms**, independently of camera/I²C requests. The
+camera task publishes the latest accepted target and does not stop the motors
+merely to read another frame.
+
+Forward goals range from **65% near the hold band to 85% farther away**, with
+proportional left/right steering and a 50% floor for a moving inside wheel.
+Each stopped wheel gets a **100 ms full-duty startup boost**, then slews toward
+its goal at up to **100 percentage points per second**. Camera refreshes do not
+extend the boost. A zero goal stops that wheel immediately. These are initial
+open-loop settings to overcome starting friction, not calibrated wheel speeds;
+verify movement with the wheels raised before testing on the floor.
+Known stop/hold/error conditions bypass the ramp and disable both bridges.
+Independently, the motor task stops PWM if camera goals become older than
+**1500 ms** or an app-controlled session loses its heartbeat for **1500 ms**,
+even if the camera task is blocked. Fresh targets must be confirmed again
+after a stale gap. Automatic reversing and search turns remain disabled.
+The manual remote has its own 500 ms command watchdog. The one-shot direction
+test retains its one-second forward/backward timing.
+The existing Android app works unchanged and now shows automatic PWM telemetry.
 
 Distance uses the simulation's formula, `distance_m = K / normalized_box_width`,
 with a 54-degree horizontal field of view and default widths of 0.15 m for

@@ -52,7 +52,8 @@ cJSON *person_follow_status(void) {
     cJSON_AddStringToObject(status, "distance_source", "camera_box");
     return status;
 }
-esp_err_t l298n_motor_remote_pulse(int a, int b, unsigned ms) {
+int l298n_motor_remote_duty(unsigned channel) { return channel ? -65 : 82; }
+esp_err_t l298n_motor_remote_drive(int a, int b, unsigned ms) {
     motor_calls++; motor_a = a; motor_b = b; motor_ms = ms;
     return motor_error;
 }
@@ -232,9 +233,11 @@ int main(void) {
         assert(!strcmp(resp.status, "400 Bad Request") && !motor_calls);
     }
     motor_request(GOOD, "1", "{\"dirs\":[\"up\"],\"speed\":100}");
-    assert(!resp.status[0] && motor_a == 1 && motor_b == 1 && motor_ms == 60);
+    assert(!resp.status[0] && motor_a == 1 && motor_b == 1 && motor_ms == 100);
+    assert(strstr((char *)resp.body, "DRIVING") && strstr((char *)resp.body, "\"pwmL\":82")
+           && strstr((char *)resp.body, "\"pwmR\":-65") && strstr((char *)resp.body, "\"command_timeout_ms\":500"));
     motor_request(GOOD, "1", "{\"dirs\":[\"down\"],\"speed\":20}");
-    assert(motor_a == -1 && motor_b == -1 && motor_ms == 12);
+    assert(motor_a == -1 && motor_b == -1 && motor_ms == 20);
     motor_request(GOOD, "1", "{\"dirs\":[\"left\"]}");
     assert(motor_a == -1 && motor_b == 1);
     motor_request(GOOD, "1", "{\"dirs\":[\"right\"]}");

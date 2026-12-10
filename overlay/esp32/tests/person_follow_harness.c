@@ -6,6 +6,9 @@
 static bool active, pulsing, reserved, create_fail, renew_lease, save_fail;
 static bool stop_during_load;
 static unsigned frame, pulses, mask, stop_at;
+static unsigned goal_a, goal_b, moving_camera_reads;
+static unsigned stop_goals;
+static uint32_t goal_at;
 static int64_t clock_us, camera_delay = 500000;
 static const char *response;
 static void (*worker)(void *);
@@ -13,7 +16,7 @@ static jmp_buf done;
 static char stored[3][32];
 
 int64_t esp_timer_get_time(void) { return clock_us; }
-void vTaskDelay(unsigned ticks) { clock_us += ticks * 1000; pulsing = false; }
+void vTaskDelay(unsigned ticks) { clock_us += ticks * 1000; }
 void vTaskDeleteWithCaps(void *p) { (void)p; longjmp(done, 1); }
 int xTaskCreateWithCaps(void (*f)(void *), const char *n, unsigned stack, void *a, unsigned prio, void *h, unsigned caps)
 {
@@ -23,16 +26,26 @@ int xTaskCreateWithCaps(void (*f)(void *), const char *n, unsigned stack, void *
 bool l298n_motor_follow_active(void) { return active; }
 bool l298n_motor_follow_pulsing(void) { return pulsing; }
 esp_err_t l298n_motor_follow_begin(void) { if (reserved) return ESP_ERR_INVALID_STATE; reserved = active = true; return ESP_OK; }
-void l298n_motor_follow_end(void) { reserved = active = pulsing = false; }
+void l298n_motor_follow_end(void) { reserved = active = pulsing = false; goal_a = goal_b = 0; }
 esp_err_t l298n_motor_test_stop(void) { active = false; return ESP_OK; }
 esp_err_t l298n_motor_follow_pulse(bool a, bool b)
 {
-    assert(active && !pulsing && lease_valid() && !atomic_load(&s_preview));
-    pulses++; mask = (a ? 1 : 0) | (b ? 2 : 0); pulsing = true; return ESP_OK;
+    (void)a; (void)b; assert(!"Automatic following must use continuous PWM goals"); return ESP_FAIL;
+}
+void l298n_motor_follow_require_lease(bool required) { (void)required; }
+void l298n_motor_follow_heartbeat(void) {}
+bool l298n_motor_follow_stale(void) { return (goal_a || goal_b) && (uint32_t)(clock_us / 1000 - goal_at) > L298N_FOLLOW_FRESH_MS; }
+unsigned l298n_motor_duty(unsigned i) { return !active || l298n_motor_follow_stale() ? 0 : i ? goal_b : goal_a; }
+esp_err_t l298n_motor_follow_drive(unsigned a, unsigned b) {
+    assert(active && lease_valid() && !atomic_load(&s_preview) && a <= 85 && b <= 85);
+    goal_a = a; goal_b = b; goal_at = clock_us / 1000; pulsing = a || b;
+    if (a || b) { pulses++; mask = (a ? 1 : 0) | (b ? 2 : 0); }
+    else stop_goals++;
+    return ESP_OK;
 }
 cJSON *grove_camera_detect(const char **error)
 {
-    assert(!pulsing); // Never block on camera I/O with powered bridges.
+    if (pulsing) moving_camera_reads++; // Sampling must proceed while PWM is active.
     clock_us += camera_delay;
     if (renew_lease) person_follow_remote_heartbeat();
     if (++frame > 3) active = false;
@@ -62,7 +75,7 @@ static const char *left = "{\"units\":\"fraction\",\"objects\":[{\"label\":\"Fac
 static void finish(void) { if (!setjmp(done)) worker(NULL); assert(!active && !pulsing && !reserved && !atomic_load(&s_running)); }
 static void run(bool network, bool preview)
 {
-    frame = pulses = 0; clock_us = 0;
+    frame = pulses = moving_camera_reads = stop_goals = 0; clock_us = 0;
     assert((preview ? person_follow_preview_start() : person_follow_start(network)) == ESP_OK);
     finish();
 }
@@ -93,6 +106,13 @@ int main(void)
         camera_target_t t = {.profile = profile, .width = camera_k(profile) / 2};
         assert(camera_distance_mm(&t) == 2000); // Face/body scaling matches simulation.
     }
+    unsigned a, b;
+    wheel_goals(.5, 600, &a, &b); assert(a == 65 && b == 65);
+    wheel_goals(.5, 1600, &a, &b); assert(a == 85 && b == 85);
+    wheel_goals(.6, 1000, &a, &b); assert(a == 73 && b == 50);
+    wheel_goals(.4, 1000, &a, &b); assert(a == 50 && b == 73);
+    wheel_goals(.8, 1000, &a, &b); assert(a == 73 && b == 0);
+    wheel_goals(.2, 1000, &a, &b); assert(a == 0 && b == 73);
     const char *bad[] = {
         "{\"units\":\"pixels\",\"objects\":[{\"label\":\"person\",\"score\":80,\"x\":320}]}",
         "{\"units\":\"fraction\",\"objects\":[{\"label\":\"dog\",\"score\":99,\"x\":0.5,\"y\":0.5,\"w\":0.2,\"h\":0.5}]}",
@@ -103,7 +123,7 @@ int main(void)
     for (unsigned i = 0; i < sizeof(bad)/sizeof(bad[0]); i++) {
         cJSON *p = cJSON_Parse(bad[i]); assert(!camera_target(p, &target)); cJSON_Delete(p);
     }
-    response = centre; run(false, false); assert(pulses == 2 && mask == 3);
+    response = centre; run(false, false); assert(pulses == 2 && mask == 3 && moving_camera_reads > 0);
     response = left; run(false, false); assert(pulses == 2 && mask == 2);
     person_follow_console_command("follow_a_left=0"); run(false, false); assert(mask == 1);
     person_follow_console_command("follow_mirror=1"); run(false, false); assert(mask == 2);
@@ -112,9 +132,10 @@ int main(void)
     run(false, false); assert(!pulses && atomic_load(&s_distance) < 500);
     response = "{\"units\":\"fraction\",\"objects\":[{\"label\":\"person\",\"score\":80,\"x\":0.9,\"y\":0.5,\"w\":0.3,\"h\":0.5}]}";
     run(false, false); assert(!pulses && atomic_load(&s_state) == MOTOR_ERROR); // final fixture disables motor session
-    response = NULL; run(false, false); assert(!pulses);
+    response = NULL; run(false, false); assert(!pulses && stop_goals);
     response = bad[1]; run(false, false); assert(!pulses);
     response = centre; camera_delay = 2100000; run(false, false); assert(!pulses);
+    camera_delay = 1600000; run(false, false); assert(!pulses);
     camera_delay = 500000; stop_at = 1; run(false, false); assert(!pulses); stop_at = 0;
     renew_lease = true; run(true, false); assert(pulses == 2);
     run(true, true); assert(!pulses); // Preview never drives, even when the person is far away.

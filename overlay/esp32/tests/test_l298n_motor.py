@@ -13,6 +13,16 @@ FAKES = r'''
 #include <stdint.h>
 typedef int esp_err_t;
 typedef void *TaskHandle_t;
+typedef int ledc_channel_t;
+typedef struct { int speed_mode, duty_resolution, timer_num, freq_hz, clk_cfg; } ledc_timer_config_t;
+typedef struct { int gpio_num, speed_mode, channel, intr_type, timer_sel; unsigned duty, hpoint; } ledc_channel_config_t;
+#define LEDC_LOW_SPEED_MODE 0
+#define LEDC_CHANNEL_6 6
+#define LEDC_CHANNEL_7 7
+#define LEDC_TIMER_2 2
+#define LEDC_TIMER_10_BIT 10
+#define LEDC_AUTO_CLK 0
+#define LEDC_INTR_DISABLE 0
 typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en, intr_type; } gpio_config_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
@@ -63,6 +73,11 @@ int gpio_config(const gpio_config_t *);
 int xTaskCreateWithCaps(void (*)(void *), const char *, unsigned, void *, unsigned, TaskHandle_t *, unsigned);
 int xTaskNotify(TaskHandle_t, uint32_t, int);
 int xTaskNotifyWait(uint32_t, uint32_t, uint32_t *, unsigned);
+int ledc_timer_config(const ledc_timer_config_t *);
+int ledc_channel_config(const ledc_channel_config_t *);
+int ledc_set_duty(int, int, uint32_t);
+int ledc_update_duty(int, int);
+int64_t esp_timer_get_time(void);
 '''
 
 
@@ -85,17 +100,25 @@ class L298NMotorTest(unittest.TestCase):
         for invert in [False, True]:
             self.run_harness(False, invert_b=invert, remote=True)
 
+    def test_continuous_pwm_ramping_freshness_and_network_watchdogs(self):
+        for invert in [False, True]:
+            self.run_harness(False, invert_b=invert, smooth=True)
+
+    def test_continuous_manual_pwm_speed_reversal_stop_and_timeout(self):
+        for invert in [False, True]:
+            self.run_harness(False, invert_b=invert, manual=True)
+
     def test_inverted_channel_b(self):
         self.run_harness(False, invert_b=True)
 
     def test_optional_one_shot_on_boot(self):
         self.run_harness(False, on_boot=True)
 
-    def run_harness(self, bad_pins, on_boot=False, with_b=True, invert_b=False, follow=False, remote=False):
+    def run_harness(self, bad_pins, on_boot=False, with_b=True, invert_b=False, follow=False, remote=False, smooth=False, manual=False):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / "fakes.h").write_text(FAKES)
-            for name in ["esp_err.h", "esp_log.h", "esp_heap_caps.h", "sdkconfig.h", "driver/gpio.h",
+            for name in ["esp_err.h", "esp_log.h", "esp_heap_caps.h", "esp_timer.h", "sdkconfig.h", "driver/gpio.h", "driver/ledc.h",
                          "freertos/FreeRTOS.h", "freertos/task.h", "freertos/idf_additions.h"]:
                 path = folder / name
                 path.parent.mkdir(exist_ok=True)
@@ -107,7 +130,7 @@ class L298NMotorTest(unittest.TestCase):
                        "-DFOLLOW_TEST=" + str(int(follow)), "-DWITH_B=" + str(int(with_b)), "-DINVERT_B=" + str(int(invert_b)),
                        "-DREMOTE_TEST=" + str(int(remote)),
                        "-I", str(folder), "-I", str(ROOT / "main"),
-                       str(ROOT / "tests/l298n_motor_harness.c"), "-o", str(binary)]
+                       str(ROOT / ("tests/manual_motor_harness.c" if manual else "tests/smooth_motor_harness.c" if smooth else "tests/l298n_motor_harness.c")), "-o", str(binary)]
             for args in [command, [str(binary)]]:
                 result = subprocess.run(args, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

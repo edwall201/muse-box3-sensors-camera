@@ -19,6 +19,12 @@
 #include "mbedtls/base64.h"
 #include "presence.h"
 #include "sdkconfig.h"
+#if CONFIG_HOMEHUB_BOX3_L298N
+#include "l298n_motor.h"
+#endif
+#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
+#include "person_follow.h"
+#endif
 #if CONFIG_HOMEHUB_DHT_SENSOR
 #include "dht_sensor.h"
 #endif
@@ -34,6 +40,9 @@
 
 static const char *TAG = "link.web";
 static httpd_handle_t s_server;
+#if CONFIG_HOMEHUB_BOX3_L298N
+static httpd_handle_t s_motor_server;
+#endif
 static atomic_bool s_photo_busy;
 
 static const char PAGE[] =
@@ -218,6 +227,9 @@ static esp_err_t unavailable(httpd_req_t *req, const char *message)
 static esp_err_t photo_handler(httpd_req_t *req)
 {
     if (!authorized(req)) return deny(req);
+#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
+    if (person_follow_camera_in_use()) return unavailable(req, "Camera is being used by person following");
+#endif
     if (atomic_exchange(&s_photo_busy, true)) return unavailable(req, "A photo is already being taken");
     char *base64 = NULL;
     const char *error = NULL;
@@ -247,6 +259,9 @@ static esp_err_t photo_handler(httpd_req_t *req)
 static esp_err_t detect_handler(httpd_req_t *req)
 {
     if (!authorized(req)) return deny(req);
+#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
+    if (person_follow_camera_in_use()) return unavailable(req, "Camera is being used by person following");
+#endif
     if (atomic_load(&s_photo_busy)) return unavailable(req, "A photo is being taken");
     const char *error = NULL;
     cJSON *payload = grove_camera_detect(&error);
@@ -268,6 +283,159 @@ static esp_err_t detect_handler(httpd_req_t *req)
     return err;
 }
 
+#if CONFIG_HOMEHUB_BOX3_L298N
+#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
+static esp_err_t motor_follow_reply_notice(httpd_req_t *req, const char *notice)
+{
+    cJSON *follow = person_follow_status();
+    cJSON *reply = cJSON_CreateObject();
+    cJSON *telemetry = reply ? cJSON_AddObjectToObject(reply, "telemetry") : NULL;
+    if (!follow || !telemetry) {
+        cJSON_Delete(follow); cJSON_Delete(reply);
+        return unavailable(req, "Could not allocate following status");
+    }
+    bool enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(follow, "enabled"));
+    bool running = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(follow, "running"));
+    bool preview = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(follow, "preview"));
+    const char *state = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(follow, "state"));
+    double mm = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(follow, "distance_mm"));
+    double x = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(follow, "x_percent"));
+    cJSON_AddBoolToObject(reply, "ok", true);
+    cJSON_AddNumberToObject(reply, "age_s", 0);
+    cJSON_AddStringToObject(telemetry, "drive", preview ? "preview" : enabled ? "auto" : "remote");
+    cJSON_AddStringToObject(telemetry, "state", preview ? "preview" : !enabled && running ? "stopping" : state ? state : "off");
+    cJSON_AddStringToObject(telemetry, "cmd", preview ? "preview" : enabled ? "following" : "stop");
+    cJSON_AddBoolToObject(telemetry, "tracked", enabled && x >= 0);
+    const cJSON *left_pwm = cJSON_GetObjectItemCaseSensitive(follow, "pwm_left");
+    const cJSON *right_pwm = cJSON_GetObjectItemCaseSensitive(follow, "pwm_right");
+    if (cJSON_IsNumber(left_pwm)) cJSON_AddNumberToObject(telemetry, "pwmL", left_pwm->valuedouble);
+    if (cJSON_IsNumber(right_pwm)) cJSON_AddNumberToObject(telemetry, "pwmR", right_pwm->valuedouble);
+    if (mm > 0) cJSON_AddNumberToObject(telemetry, "dist", mm / 1000);
+    else cJSON_AddNullToObject(telemetry, "dist");
+    cJSON_AddItemToObject(reply, "follow", follow);
+    if (notice) cJSON_AddStringToObject(reply, "notice", notice);
+    char *text = cJSON_PrintUnformatted(reply);
+    cJSON_Delete(reply);
+    if (!text) return unavailable(req, "Could not allocate following response");
+    no_store(req); httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
+    free(text);
+    return err;
+}
+static esp_err_t motor_follow_reply(httpd_req_t *req) { return motor_follow_reply_notice(req, NULL); }
+#endif
+/* Manual PWM and following controls. No camera request participates
+ * in the motor deadline. Basic auth and X-BOX3 match the light control. */
+static esp_err_t motor_remote_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) return deny(req);
+    if (!httpd_req_get_hdr_value_len(req, "X-BOX3")) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_send(req, "Send the X-BOX3 header", HTTPD_RESP_USE_STRLEN);
+    }
+    char body[512];
+    if (req->content_len <= 0 || req->content_len >= sizeof(body)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_send(req, "Invalid motor command", HTTPD_RESP_USE_STRLEN);
+    }
+    size_t used = 0;
+    while (used < req->content_len) {
+        int n = httpd_req_recv(req, body + used, req->content_len - used);
+        if (n <= 0) return ESP_FAIL;
+        used += n;
+    }
+    body[used] = 0;
+    cJSON *json = cJSON_Parse(body);
+    const cJSON *dirs = cJSON_GetObjectItemCaseSensitive(json, "dirs");
+    const cJSON *speed = cJSON_GetObjectItemCaseSensitive(json, "speed");
+    const char *drive_mode = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "drive"));
+    const char *action = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "action"));
+    bool auto_mode = drive_mode && !strcmp(drive_mode, "auto");
+    bool preview_mode = drive_mode && !strcmp(drive_mode, "preview");
+    bool manual_mode = drive_mode && !strcmp(drive_mode, "remote");
+    bool stop = action && !strcmp(action, "stop");
+    bool heartbeat = action && !strcmp(action, "heartbeat");
+    bool calibrate = action && !strcmp(action, "calibrate");
+    const cJSON *known_distance = cJSON_GetObjectItemCaseSensitive(json, "distance_m");
+    double distance_m = cJSON_GetNumberValue(known_distance);
+    bool valid = cJSON_IsObject(json) && cJSON_IsArray(dirs) && cJSON_GetArraySize(dirs) <= 4
+        && (!speed || (cJSON_IsNumber(speed) && speed->valuedouble >= 20 && speed->valuedouble <= 100))
+        && (!cJSON_GetObjectItemCaseSensitive(json, "drive") || auto_mode || preview_mode || manual_mode)
+        && (!cJSON_GetObjectItemCaseSensitive(json, "action") || stop || heartbeat || calibrate);
+    bool up = false, down = false, left = false, right = false;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, dirs) {
+        const char *dir = cJSON_GetStringValue(item);
+        if (!dir) valid = false;
+        else if (!strcmp(dir, "up")) up = true;
+        else if (!strcmp(dir, "down")) down = true;
+        else if (!strcmp(dir, "left")) left = true;
+        else if (!strcmp(dir, "right")) right = true;
+        else valid = false;
+    }
+    unsigned percent = valid && speed ? (unsigned)speed->valuedouble : 60;
+    bool any_direction = up || down || left || right;
+    valid = valid && !((auto_mode || preview_mode) && (any_direction || action))
+        && !(heartbeat && (any_direction || drive_mode)) && !(stop && any_direction)
+        && (!calibrate || (!any_direction && !drive_mode && cJSON_IsNumber(known_distance)
+                           && distance_m >= .25 && distance_m <= 5));
+    cJSON_Delete(json);
+    if (!valid) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_send(req, "Invalid directions, mode, action, or speed (20..100)", HTTPD_RESP_USE_STRLEN);
+    }
+#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
+    if (stop || manual_mode) person_follow_stop();
+    if (auto_mode || preview_mode) {
+        if (!person_follow_enabled() && person_follow_camera_in_use()) return motor_follow_reply(req);
+        // Sensor modes are changed only after the previous task has stopped.
+        cJSON *status = person_follow_status();
+        bool was_preview = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(status, "preview"));
+        cJSON_Delete(status);
+        if (person_follow_enabled() && was_preview != preview_mode) {
+            person_follow_stop(); return motor_follow_reply(req);
+        }
+        esp_err_t started = preview_mode ? person_follow_preview_start() : person_follow_start(true);
+        if (started != ESP_OK) return unavailable(req, "Camera controller could not start; motor busy or unavailable");
+        return motor_follow_reply(req);
+    }
+    if (calibrate) {
+        const char *error = NULL;
+        if (person_follow_calibrate(distance_m, &error) != ESP_OK) return unavailable(req, error ? error : "Calibration failed");
+        return motor_follow_reply_notice(req, "Camera calibration saved. Following remains stopped.");
+    }
+    if (heartbeat) {
+        if (!person_follow_remote_heartbeat()) person_follow_stop();
+        return motor_follow_reply(req);
+    }
+    if (person_follow_enabled()) {
+        if (any_direction) return unavailable(req, "Select Remote control before manual driving");
+        return motor_follow_reply(req); // Status only; observers cannot renew the lease.
+    }
+#else
+    if (auto_mode || preview_mode || heartbeat || calibrate) return unavailable(req, "Person following is not included in this firmware");
+#endif
+    int forward = (int)up - (int)down, turn = (int)left - (int)right;
+    int a = forward - turn, b = forward + turn;
+    a = a > 0 ? 1 : a < 0 ? -1 : 0;
+    b = b > 0 ? 1 : b < 0 ? -1 : 0;
+    esp_err_t err = l298n_motor_remote_drive(a, b, percent);
+    if (err != ESP_OK) return unavailable(req, "Motor busy or unavailable; stop following before manual driving");
+#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
+    if (!a && !b && person_follow_camera_in_use()) return motor_follow_reply(req);
+#endif
+    char reply[256];
+    snprintf(reply, sizeof(reply), "{\"ok\":true,\"age_s\":0,\"telemetry\":{\"drive\":\"remote\","
+             "\"state\":\"%s\",\"cmd\":\"A %d / B %d\",\"speed\":%u,"
+             "\"pwmL\":%d,\"pwmR\":%d,\"motor_control\":\"pwm\",\"command_timeout_ms\":%u}}",
+             a || b ? "DRIVING" : "STOP", a, b, percent,
+             l298n_motor_remote_duty(0), l298n_motor_remote_duty(1), L298N_REMOTE_FRESH_MS);
+    no_store(req);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, reply, HTTPD_RESP_USE_STRLEN);
+}
+#endif
+
 #if CONFIG_HOMEHUB_BOX3_LIGHT
 /* POST /light/on and /light/off. A cross-site form cannot add a custom header,
  * so requiring X-BOX3 stops another page in a signed-in browser from switching
@@ -286,6 +454,37 @@ static esp_err_t light_handler(httpd_req_t *req)
     return httpd_resp_send(req, light_is_on() ? "{\"on\":true}" : "{\"on\":false}", HTTPD_RESP_USE_STRLEN);
 }
 #endif
+
+static bool start_motor_server(void)
+{
+#if CONFIG_HOMEHUB_BOX3_L298N
+    if (s_motor_server) return true;
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port = 50000;
+    config.ctrl_port += 1; // Each HTTP server needs its own control socket.
+    config.stack_size = 8192;
+    config.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    config.task_priority = 4;
+    config.max_open_sockets = 2;
+    config.max_uri_handlers = 1;
+    config.lru_purge_enable = true;
+    config.recv_wait_timeout = 1;
+    config.send_wait_timeout = 1;
+    if (httpd_start(&s_motor_server, &config) != ESP_OK) {
+        s_motor_server = NULL;
+        ESP_LOGW(TAG, "could not start dedicated motor server");
+        return false;
+    }
+    const httpd_uri_t route = { .uri = "/motor/remote", .method = HTTP_POST, .handler = motor_remote_handler };
+    if (httpd_register_uri_handler(s_motor_server, &route) != ESP_OK) {
+        httpd_stop(s_motor_server);
+        s_motor_server = NULL;
+        return false;
+    }
+    ESP_LOGI(TAG, "motor remote on port 50000, separate from camera requests");
+#endif
+    return true;
+}
 
 static bool start_server(void)
 {
@@ -315,12 +514,23 @@ static bool start_server(void)
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(s_server, &routes[i]);
     }
+    if (!start_motor_server()) {
+        httpd_stop(s_server);
+        s_server = NULL;
+        return false;
+    }
     ESP_LOGI(TAG, "web page on port %d (user %s)", config.server_port, USER);
     return true;
 }
 
 static void stop_server(void)
 {
+#if CONFIG_HOMEHUB_BOX3_L298N
+    if (s_motor_server) {
+        httpd_stop(s_motor_server);
+        s_motor_server = NULL;
+    }
+#endif
     if (!s_server) return;
     httpd_stop(s_server);
     s_server = NULL;

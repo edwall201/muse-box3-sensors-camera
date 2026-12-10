@@ -8,6 +8,7 @@
  * GPIO41 call button and the board's audio/touch buses keep their pins.
  */
 #include "grove_camera.h"
+#include "grove_i2c.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -62,7 +63,7 @@ static void gap(void)
     vTaskDelay(pdMS_TO_TICKS(2) + 1);
 }
 
-static esp_err_t prepare(void)
+static esp_err_t prepare_bus(void)
 {
     if (!s_bus) {
         const i2c_config_t cfg = {
@@ -76,6 +77,32 @@ static esp_err_t prepare(void)
         s_bus = i2c_bus_create((i2c_port_t)I2C_NUM_SW_0, &cfg);
         if (!s_bus) return ESP_ERR_NO_MEM;
     }
+    return ESP_OK;
+}
+
+esp_err_t grove_i2c_acquire(i2c_bus_handle_t *bus, int wait_ms)
+{
+    if (!bus || wait_ms < 0) return ESP_ERR_INVALID_ARG;
+    *bus = NULL;
+    if (!take_camera(wait_ms)) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = prepare_bus();
+    if (err != ESP_OK) {
+        atomic_store(&s_busy, false);
+        return err;
+    }
+    *bus = s_bus;
+    return ESP_OK;
+}
+
+void grove_i2c_release(void)
+{
+    atomic_store(&s_busy, false);
+}
+
+static esp_err_t prepare(void)
+{
+    esp_err_t err = prepare_bus();
+    if (err != ESP_OK) return err;
     if (!s_dev) {
         s_dev = i2c_bus_device_create(s_bus, GROVE_ADDRESS, GROVE_HZ);
         if (!s_dev) return ESP_ERR_NO_MEM;

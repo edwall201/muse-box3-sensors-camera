@@ -8,15 +8,18 @@ struct Services: Sendable {
     var bridge: any BridgeService
     var remoteKey: String
     var isDemo: Bool
+    var isPhysicalRemote = false
 
     static func make(for config: AppConfig) -> Services {
         if config.demoMode { return .demo }
         return Services(
             box3: LiveBOX3Client(host: config.box3Host, password: config.box3Password),
             ntfy: LiveNtfyClient(server: config.ntfyServer, topic: config.ntfyTopic),
-            bridge: LiveBridgeClient(host: config.bridgeHost),
-            remoteKey: config.remoteKey.trimmed,
-            isDemo: false
+            bridge: config.physicalRemote
+                ? LiveBridgeClient(box3Host: config.box3Host, password: config.box3Password, port: config.motorPort)
+                : LiveBridgeClient(host: config.bridgeHost),
+            remoteKey: config.physicalRemote ? "" : config.remoteKey.trimmed,
+            isDemo: false, isPhysicalRemote: config.physicalRemote
         )
     }
 

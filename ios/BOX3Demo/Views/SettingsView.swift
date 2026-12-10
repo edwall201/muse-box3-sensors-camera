@@ -3,7 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     let initial: AppConfig
     let isFirstRun: Bool
-    let onSave: (AppConfig) -> Void
+    let onSave: @MainActor (AppConfig) async -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var draft = AppConfig()
@@ -12,6 +12,11 @@ struct SettingsView: View {
     @State private var ntfyTest: TestState = .idle
     @State private var bridgeTest: TestState = .idle
     @State private var showTopic = false
+    @State private var showPassword = false
+    @State private var showRemoteKey = false
+    @State private var motorPort = "50000"
+    @State private var saving = false
+    @State private var validationError: String?
 
     enum TestState: Equatable {
         case idle, running
@@ -21,6 +26,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let validationError { NoticeView(text: validationError) }
                 if isFirstRun {
                     Section {
                         Text("Enter your BOX-3's address to start, or turn on Demo data to try the app without any hardware.")
@@ -47,8 +53,7 @@ struct SettingsView: View {
                     }
                     LabeledContent("User", value: AppConfig.box3User)
                     LabeledContent("Password") {
-                        SecureField("web password", text: $draft.box3Password)
-                            .multilineTextAlignment(.trailing)
+                        secretEntry("web password", text: $draft.box3Password, visible: $showPassword)
                     }
                     testRow(state: box3Test) {
                         box3Test = .running
@@ -104,28 +109,44 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Address") {
-                        TextField("192.168.1.20:8765", text: $draft.bridgeHost)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .multilineTextAlignment(.trailing)
+                    Toggle("Drive physical L298N robot", isOn: $draft.physicalRemote)
+                    if draft.physicalRemote {
+                        LabeledContent("Motor-control port") {
+                            TextField("50000", text: $motorPort)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    } else {
+                        LabeledContent("Address") {
+                            TextField("192.168.1.20:8765", text: $draft.bridgeHost)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .multilineTextAlignment(.trailing)
+                        }
+                        LabeledContent("Remote key") {
+                            secretEntry("remote key", text: $draft.remoteKey, visible: $showRemoteKey)
+                        }
                     }
-                    LabeledContent("Remote key") {
-                        TextField("4 digits", text: $draft.remoteKey)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    testRow(state: bridgeTest) {
+                    testRow(label: draft.physicalRemote ? "Test motor connection (stops motors)" : "Test bridge connection", state: bridgeTest) {
                         bridgeTest = .running
-                        let client = LiveBridgeClient(host: draft.bridgeHost)
+                        guard !draft.physicalRemote || AppConfig.motorPort(from: motorPort) != nil else {
+                            bridgeTest = .done(ConnectionTestResult(ok: false, text: "Enter a motor-control port from 1 to 65535."))
+                            return
+                        }
+                        let client = draft.physicalRemote
+                            ? LiveBridgeClient(box3Host: draft.box3Host, password: draft.box3Password,
+                                               port: AppConfig.motorPort(from: motorPort) ?? 50000)
+                            : LiveBridgeClient(host: draft.bridgeHost)
                         bridgeTest = .done(await client.testConnection(key: draft.remoteKey.trimmed))
                     }
-                    .disabled(draft.bridgeHost.trimmed.isEmpty)
+                    .disabled(draft.physicalRemote ? draft.box3Host.trimmed.isEmpty : draft.bridgeHost.trimmed.isEmpty)
                 } header: {
-                    Text("Simulation bridge")
+                    Text("Remote control")
                 } footer: {
-                    Text("Start it on the computer with `python simulation/bridge.py --host 0.0.0.0`; it prints the address and key.")
+                    Text(draft.physicalRemote
+                         ? "Uses the BOX-3 address and web password above. No PC bridge is needed. Following starts only when you select Auto: follow."
+                         : "Start simulation/bridge.py on the computer; it prints the bridge address and remote key.")
                 }
 
                 Section {
@@ -134,32 +155,60 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .disabled(saving)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !isFirstRun {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+                        Button("Cancel") { dismiss() }.disabled(saving)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isFirstRun ? "Start" : "Save") {
-                        onSave(draft)
-                        dismiss()
+                    Button(saving ? "Saving…" : isFirstRun ? "Start" : "Save") {
+                        validationError = nil
+                        if !draft.demoMode && AppConfig.lanBaseURL(draft.box3Host) == nil {
+                            validationError = "Enter a valid BOX-3 address. Use HTTP only for local-network devices."
+                        } else if draft.physicalRemote && AppConfig.motorPort(from: motorPort) == nil {
+                            validationError = "Enter a motor-control port from 1 to 65535."
+                        } else if !draft.bridgeHost.trimmed.isEmpty && AppConfig.lanBaseURL(draft.bridgeHost) == nil {
+                            validationError = "Enter a valid simulation bridge address."
+                        } else {
+                            draft.motorPort = AppConfig.motorPort(from: motorPort) ?? draft.motorPort
+                            saving = true
+                            let config = draft
+                            Task { await onSave(config); saving = false; dismiss() }
+                        }
                     }
-                    .disabled(!draft.isUsable)
+                    .disabled(!draft.isUsable || saving)
                 }
             }
             .onAppear {
-                if !loaded { draft = initial; loaded = true }
+                if !loaded { draft = initial; motorPort = String(initial.motorPort); loaded = true }
             }
-            .interactiveDismissDisabled(isFirstRun)
+            .interactiveDismissDisabled(isFirstRun || saving)
         }
     }
 
-    private func testRow(state: TestState, run: @escaping @MainActor () async -> Void) -> some View {
+    private func secretEntry(_ placeholder: String, text: Binding<String>, visible: Binding<Bool>) -> some View {
+        HStack {
+            Group {
+                if visible.wrappedValue { TextField(placeholder, text: text) }
+                else { SecureField(placeholder, text: text) }
+            }
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .multilineTextAlignment(.trailing)
+            Button { visible.wrappedValue.toggle() } label: {
+                Image(systemName: visible.wrappedValue ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("\(visible.wrappedValue ? "Hide" : "Show") \(placeholder)")
+        }
+    }
+
+    private func testRow(label: String = "Test connection", state: TestState, run: @escaping @MainActor () async -> Void) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Button("Test connection") { Task { await run() } }
+            Button(label) { Task { await run() } }
                 .disabled(state == .running)
             Spacer()
             switch state {

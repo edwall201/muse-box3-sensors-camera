@@ -8,3 +8,5 @@ build/
 xcuserdata/
 *.xcuserstate
 *.xcresult
+.build/
+.swiftpm/

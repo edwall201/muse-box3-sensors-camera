@@ -1,0 +1,447 @@
+{
+  "scope": "Recoverable project tests and project-specific development diagnostics; not the upstream SDK test suite. Historical versions retained separately.",
+  "excluded_operational_scripts": [
+    "box3-flash-physical-remote.py",
+    "box3-flash-windows.py",
+    "box3-prepare-follow.py",
+    "box3-restart-bridge-close.py",
+    "box3-restart-bridge.py",
+    "check-box3-after-radio-flash.py"
+  ],
+  "files": [
+    {
+      "file": "current_firmware/test_box3_device.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_box3_device.py",
+      "description": "Execute the real BOX-3 registration and guide for both feature profiles.",
+      "kind": "automated host test",
+      "sha256": "88345dd626ac0bd8c51a523e5fc90b69d3ea1724c8ce40b04ccdd066d2cc4cfb"
+    },
+    {
+      "file": "current_firmware/test_call_button.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_call_button.py",
+      "description": "gpio debounce and call gestures",
+      "kind": "automated host test",
+      "sha256": "2c2310410e03d0d08d50a5a03065523648f7a64686a2dc43758eecc4b583f6d9"
+    },
+    {
+      "file": "current_firmware/test_distance_sensor.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_distance_sensor.py",
+      "description": "Run the real VL53L0X initialization/ranging code against a register fake.",
+      "kind": "automated host test",
+      "sha256": "1f4b8dcab37a591a75c8281be2ad6d382f0e0c22e9d31664c572ff3b226207a8"
+    },
+    {
+      "file": "current_firmware/test_dma_reserve_config.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_dma_reserve_config.py",
+      "description": "Internal DMA reserve check in validate_config.cmake: the build refuses ESP-IDF's reserve and the firmware's on together, and names both fixes.",
+      "kind": "automated host test",
+      "sha256": "2f9661793d3ab0fbdfcd1e9e70cf3b53320c7fad721e3543aba31792260afc53"
+    },
+    {
+      "file": "current_firmware/test_grove_camera.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_grove_camera.py",
+      "description": "Exercise the real Grove driver with a fragmented I2C slave and faults.",
+      "kind": "automated host test",
+      "sha256": "792deab4ba521c2b43fa75879222dbac1b1bc5fd164d2196bbf7ef009f1e5dd3"
+    },
+    {
+      "file": "current_firmware/test_l298n_motor.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_l298n_motor.py",
+      "description": "Exercise the real L298N module with deterministic GPIO and task fakes.",
+      "kind": "automated host test",
+      "sha256": "d3b6c2a45b50649721a495c6b550c91b00257ab87f2b9b6826a38930ccd202c2"
+    },
+    {
+      "file": "current_firmware/test_light.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_light.py",
+      "description": "External light: GPIO set-up, light.set/light.read, the console and active-low relays.",
+      "kind": "automated host test",
+      "sha256": "8afa5707eb1b453dd62fb31447775f91a13ced8e257c8eb31be9e736c76647d7"
+    },
+    {
+      "file": "current_firmware/test_link_dht_sensor.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_link_dht_sensor.py",
+      "description": "sensor readings and disconnected sensor; feature registration and dispatch",
+      "kind": "automated host test",
+      "sha256": "f897b97a7f03b59d4953ed23b9c4297eeef6fd6356b8bbe4da225eeba7865346"
+    },
+    {
+      "file": "current_firmware/test_link_tls_resume.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_link_tls_resume.py",
+      "description": "The VM WebSocket's TLS session resumption: the tls_resume_* helpers, sliced from main/noise_control.cpp, run on the host. A connect that failed before TLS began (DNS, TCP) keeps the session; a TLS-level failure drops it.",
+      "kind": "automated host test",
+      "sha256": "babb64949629660d1b83518297ebd5d277a7b414ebf256d0e9b150bac513af23"
+    },
+    {
+      "file": "current_firmware/test_notify.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_notify.py",
+      "description": "ntfy phone pushes: settings, request shape, photos, limits and failures.",
+      "kind": "automated host test",
+      "sha256": "0ae1064b0b90341a8b64d9287592be670010e83ca393afe6628913611ae1ef60"
+    },
+    {
+      "file": "current_firmware/test_person_follow.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_person_follow.py",
+      "description": "Run the actual following policy and task against deterministic sensors/motors.",
+      "kind": "automated host test",
+      "sha256": "d103e04bf466cc99c8d2bfba591f47f676a419f766f631c79ab76d47dffa0331"
+    },
+    {
+      "file": "current_firmware/test_presence.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_presence.py",
+      "description": "Presence watch: arrivals, leaving, screen wake, greeting calls and backoff.",
+      "kind": "automated host test",
+      "sha256": "ab7b14e63dba89abfbb39aaf26acf9830cd619d0199234a2a0789230136f233c"
+    },
+    {
+      "file": "current_firmware/test_wake_word.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_wake_word.py",
+      "description": "The \"Hey Muse\" wake word: its wiring, feature settings and model file.",
+      "kind": "automated host test",
+      "sha256": "0e8eb5f462ceaf9aa4cda237f76a5f7d167c372d6534a38d992bd365c1a8f2b8"
+    },
+    {
+      "file": "current_firmware/test_web_console.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/overlay/esp32/tests/test_web_console.py",
+      "description": "Home-network web page: password, routes, photos, status, detections, the light and the console.",
+      "kind": "automated host test",
+      "sha256": "370d438ddfae2b08038efdfdcf738901f6e0a91160da5f2cd5613c03d10f53ca"
+    },
+    {
+      "file": "simulation/test_bridge.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/simulation/tests/test_bridge.py",
+      "description": "Serve the browser's calibration module through the real bridge handler.",
+      "kind": "automated host test",
+      "sha256": "0946f24e0e07949298e44c162a1354c5682b7129870bfdeca44a79b6a9eaa073"
+    },
+    {
+      "file": "archived_stackforce/test_control.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/stackforce/tests/test_control.py",
+      "description": "motion and control authority",
+      "kind": "automated host test",
+      "sha256": "1111e523f00c5a598c05d8cecce5324902299d9105ffa2ed9b4c778cd80e821b"
+    },
+    {
+      "file": "archived_stackforce/test_link.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/stackforce/tests/test_link.py",
+      "description": "manual hardware and opt in radio",
+      "kind": "automated host test",
+      "sha256": "04132498b743f5cb54d9971d47be5aadf2d67e448a853087a10c480795bf1977"
+    },
+    {
+      "file": "archived_stackforce/test_preservation.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/stackforce/tests/test_preservation.py",
+      "description": "Check preservation of vendor algorithms and rejection of control changes.",
+      "kind": "automated host test",
+      "sha256": "df4d2eb604c75f727b6fbf5896ac0a7bd3527982315d96d080e88a7af3259b76"
+    },
+    {
+      "file": "archived_firmware/test_box3_device.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_box3_device.py",
+      "description": "Execute the real BOX-3 registration and guide for both feature profiles.",
+      "kind": "automated host test",
+      "sha256": "88345dd626ac0bd8c51a523e5fc90b69d3ea1724c8ce40b04ccdd066d2cc4cfb"
+    },
+    {
+      "file": "archived_firmware/test_call_button.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_call_button.py",
+      "description": "gpio debounce and call gestures",
+      "kind": "automated host test",
+      "sha256": "2c2310410e03d0d08d50a5a03065523648f7a64686a2dc43758eecc4b583f6d9"
+    },
+    {
+      "file": "archived_firmware/test_distance_sensor.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_distance_sensor.py",
+      "description": "Run the real VL53L0X initialization/ranging code against a register fake.",
+      "kind": "automated host test",
+      "sha256": "1f4b8dcab37a591a75c8281be2ad6d382f0e0c22e9d31664c572ff3b226207a8"
+    },
+    {
+      "file": "archived_firmware/test_dma_reserve_config.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_dma_reserve_config.py",
+      "description": "Internal DMA reserve check in validate_config.cmake: the build refuses ESP-IDF's reserve and the firmware's on together, and names both fixes.",
+      "kind": "automated host test",
+      "sha256": "2f9661793d3ab0fbdfcd1e9e70cf3b53320c7fad721e3543aba31792260afc53"
+    },
+    {
+      "file": "archived_firmware/test_grove_camera.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_grove_camera.py",
+      "description": "Exercise the real Grove driver with a fragmented I2C slave and faults.",
+      "kind": "automated host test",
+      "sha256": "792deab4ba521c2b43fa75879222dbac1b1bc5fd164d2196bbf7ef009f1e5dd3"
+    },
+    {
+      "file": "archived_firmware/test_light.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_light.py",
+      "description": "External light: GPIO set-up, light.set/light.read, the console and active-low relays.",
+      "kind": "automated host test",
+      "sha256": "8afa5707eb1b453dd62fb31447775f91a13ced8e257c8eb31be9e736c76647d7"
+    },
+    {
+      "file": "archived_firmware/test_link_dht_sensor.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_link_dht_sensor.py",
+      "description": "sensor readings and disconnected sensor; feature registration and dispatch",
+      "kind": "automated host test",
+      "sha256": "f897b97a7f03b59d4953ed23b9c4297eeef6fd6356b8bbe4da225eeba7865346"
+    },
+    {
+      "file": "archived_firmware/test_link_tls_resume.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_link_tls_resume.py",
+      "description": "The VM WebSocket's TLS session resumption: the tls_resume_* helpers, sliced from main/noise_control.cpp, run on the host. A connect that failed before TLS began (DNS, TCP) keeps the session; a TLS-level failure drops it.",
+      "kind": "automated host test",
+      "sha256": "babb64949629660d1b83518297ebd5d277a7b414ebf256d0e9b150bac513af23"
+    },
+    {
+      "file": "archived_firmware/test_notify.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_notify.py",
+      "description": "ntfy phone pushes: settings, request shape, photos, limits and failures.",
+      "kind": "automated host test",
+      "sha256": "0ae1064b0b90341a8b64d9287592be670010e83ca393afe6628913611ae1ef60"
+    },
+    {
+      "file": "archived_firmware/test_presence.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_presence.py",
+      "description": "Presence watch: arrivals, leaving, screen wake, greeting calls and backoff.",
+      "kind": "automated host test",
+      "sha256": "ab7b14e63dba89abfbb39aaf26acf9830cd619d0199234a2a0789230136f233c"
+    },
+    {
+      "file": "archived_firmware/test_robot_link.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_robot_link.py",
+      "description": "Host tests for ESP-NOW packets, tracking and receiver motion policy.",
+      "kind": "automated host test",
+      "sha256": "2de4077858fe6b887f1062f8234c392f37312056282fd83ecf6b59ac177afdc8"
+    },
+    {
+      "file": "archived_firmware/test_wake_word.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_wake_word.py",
+      "description": "The \"Hey Muse\" wake word: its wiring, feature settings and model file.",
+      "kind": "automated host test",
+      "sha256": "0e8eb5f462ceaf9aa4cda237f76a5f7d167c372d6534a38d992bd365c1a8f2b8"
+    },
+    {
+      "file": "archived_firmware/test_web_console.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/overlay/esp32/tests/test_web_console.py",
+      "description": "Home-network web page: password, routes, photos, status, detections, the light and the console.",
+      "kind": "automated host test",
+      "sha256": "90c162ff35b9c34626d3a43df77b00c99ceb8d12d62187d2d7b0246c35bd2911"
+    },
+    {
+      "file": "development_diagnostics/box3-bridge-live-probe.py",
+      "original": "/tmp/box3-bridge-live-probe.py",
+      "description": "Checks live bridge information and camera payload availability.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "64fa68c786c7b53b30f396d92161df57bcaeea573369329a1dda7e265894372b"
+    },
+    {
+      "file": "development_diagnostics/box3-bridge-probe.py",
+      "original": "/tmp/box3-bridge-probe.py",
+      "description": "Probes bridge HTTP endpoints and response payloads.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "bbcdd9ecfee863bd62dad9c3784f5189a458c03af9e4d950276508395eda7d38"
+    },
+    {
+      "file": "development_diagnostics/box3-camera-estimate-preview-check.py",
+      "original": "/tmp/box3-camera-estimate-preview-check.py",
+      "description": "Checks camera-box distance and calibration readiness in motor-off Preview.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "b0dc627aaf09c03a17785af2721af68544612c1524fe535c1e22e5967b50dc1b"
+    },
+    {
+      "file": "development_diagnostics/box3-camera-read-check.py",
+      "original": "/tmp/box3-camera-read-check.py",
+      "description": "Requests detections and a JPEG and checks response/JPEG validity.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "0b0ff710f4c6099a60cecfb46fade7ce85149dc469a5dd74941db060bd1e0e10"
+    },
+    {
+      "file": "development_diagnostics/box3-camera-read-recheck.py",
+      "original": "/tmp/box3-camera-read-recheck.py",
+      "description": "Repeats camera/detection and photo connectivity checks.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "e60eab6684ca599a9a3ba48abb839d5a593a874931d061322028a79e63aa11f3"
+    },
+    {
+      "file": "development_diagnostics/box3-check-distance-windows.py",
+      "original": "/tmp/box3-check-distance-windows.py",
+      "description": "Reads VL53L0X distance over the Windows serial connection.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "6260ec4c9a71a392b84f3a06766dd433c14adeb324d78613ffbd72b89d282edb"
+    },
+    {
+      "file": "development_diagnostics/box3-check-retired-motor-port.py",
+      "original": "/tmp/box3-check-retired-motor-port.py",
+      "description": "Checks behavior of a retired motor-control port.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "416fb435a4fff78d9a3c3adc3de3c4857a3194a9fc01c109541a47658e2fde0a"
+    },
+    {
+      "file": "development_diagnostics/box3-diagnose-i2c-windows.py",
+      "original": "/tmp/box3-diagnose-i2c-windows.py",
+      "description": "Collects serial I2C/camera diagnostic output.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "c27192f251454e67c7fe95655a051dd6d9d8099d94c38b3e7f3934618884ed1e"
+    },
+    {
+      "file": "development_diagnostics/box3-follow-status.py",
+      "original": "/tmp/box3-follow-status.py",
+      "description": "Reads following and motor status without starting motion.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "5b4c59c34a1f6c1e8c783cae7d8961fb6c31198120cff9cc2e716865052b74cb"
+    },
+    {
+      "file": "development_diagnostics/box3-isolated-motor-stability.py",
+      "original": "/tmp/box3-isolated-motor-stability.py",
+      "description": "Checks isolated motor-server responsiveness alongside camera activity.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "1837246f7b07ab02767be51be0ce37b4bb221d8818835c14fdf7a9cf000c6674"
+    },
+    {
+      "file": "development_diagnostics/box3-live-camera-diagnose.py",
+      "original": "/tmp/box3-live-camera-diagnose.py",
+      "description": "Collects diagnostics for live camera operation.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "92d282ca8e39aba832def943fecb5d9fab4af6bd35823468a5a5c99b9c3a2092"
+    },
+    {
+      "file": "development_diagnostics/box3-port50000-motor-stability.py",
+      "original": "/tmp/box3-port50000-motor-stability.py",
+      "description": "Checks port-50000 STOP/heartbeat latency alongside camera requests.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "f7d85d635ed64aab071fe2195fbbfe334485087f8a45c65523a39e1dfe98bbd6"
+    },
+    {
+      "file": "development_diagnostics/box3-read-ip.py",
+      "original": "/tmp/box3-read-ip.py",
+      "description": "Reads device network/address information.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "c6cd46727713ef0d4324e11801251d6ff0ecbbf5321dd1e88c6b2634269aba19"
+    },
+    {
+      "file": "development_diagnostics/box3-remote-stability.py",
+      "original": "/tmp/box3-remote-stability.py",
+      "description": "Exercises remote endpoint stability and response timing.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "650671f5e02bedc40f073e73285d74e63cab6f3708469a173a9542effdbd2838"
+    },
+    {
+      "file": "development_diagnostics/box3-simulation-browser-check.py",
+      "original": "/tmp/box3-simulation-browser-check.py",
+      "description": "Checks simulation behavior through browser automation.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "1cdfff6cb1277110520d2085bbf046621f2b064f3ab6977ee992f9bbc533846e"
+    },
+    {
+      "file": "development_diagnostics/box3-simulation-http-check.py",
+      "original": "/tmp/box3-simulation-http-check.py",
+      "description": "Checks simulation HTTP pages/endpoints.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "40e97b2cb48213cec4e275434d6b3fd16266ff5c40cdc672e8bf9dd102474262"
+    },
+    {
+      "file": "development_diagnostics/box3-simulation-live-check.py",
+      "original": "/tmp/box3-simulation-live-check.py",
+      "description": "Checks simulation live-camera data flow.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "a31ae6b2356735f11a39b67bd058e1e9894a18b8a82862d6405be2fac278c572"
+    },
+    {
+      "file": "development_diagnostics/box3-smooth-preview-check.py",
+      "original": "/tmp/box3-smooth-preview-check.py",
+      "description": "Verifies PWM metadata and zero motor duty throughout camera Preview.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "c7109d2a9fa254c2b995d86259eb07ab53c815fbda6420908f47fd3f8e966ee5"
+    },
+    {
+      "file": "development_diagnostics/box3-torque-preview-check.py",
+      "original": "/tmp/box3-torque-preview-check.py",
+      "description": "Verifies updated PWM/startup metadata while Preview keeps motors off.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "d7d7e55aa82bdb9407d0711330c641c1b37ccff8b282e7ee411850178475acc9"
+    },
+    {
+      "file": "development_diagnostics/box3-verify-app-auto-follow.py",
+      "original": "/tmp/box3-verify-app-auto-follow.py",
+      "description": "Checks boot, idle state, authenticated STOP, and Auto request validation; does not start Auto.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "ec780d5e54cad27c7279c37587dcce23c463c9324d282aebf2c2c5f4dbc1c281"
+    },
+    {
+      "file": "development_diagnostics/box3-verify-isolated-motor.py",
+      "original": "/tmp/box3-verify-isolated-motor.py",
+      "description": "Checks boot and STOP/validation on the earlier isolated motor endpoint.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "7b52cb38be40efaf5ff467a815f0493589b03e134974c6b16c43bd85d6aca11f"
+    },
+    {
+      "file": "development_diagnostics/box3-verify-physical-remote.py",
+      "original": "/tmp/box3-verify-physical-remote.py",
+      "description": "Checks boot, idle motors, and STOP/validation for the initial physical endpoint.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "8fc8b5453c1914eb8e37483a914c6757c984372202f745a12228b01366a9d435"
+    },
+    {
+      "file": "development_diagnostics/box3-verify-port50000-motor.py",
+      "original": "/tmp/box3-verify-port50000-motor.py",
+      "description": "Checks STOP/validation on port 50000.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "7a1578747159b26e06196b079a2aec8cf4580ebfdc4c63858b4d33a44b2f1714"
+    },
+    {
+      "file": "development_diagnostics/box3-verify-smooth-manual.py",
+      "original": "/tmp/box3-verify-smooth-manual.py",
+      "description": "Checks manual PWM/500 ms timeout metadata and repeated STOP response latency.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "70fa37e7e3f864a04785aefa72ec27876aef20be093e43e4e29ecf6a45c36962"
+    },
+    {
+      "file": "development_diagnostics/box3-verify-startup-torque.py",
+      "original": "/tmp/box3-verify-startup-torque.py",
+      "description": "Checks boot, updated PWM metadata, and STOP-only API validation.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "4ffa72a4aa30abf0b36858b691d11e1e9821b73096789cb06e4acdf8eb1ad66d"
+    },
+    {
+      "file": "development_diagnostics/check-box3-bridge-info.py",
+      "original": "/tmp/check-box3-bridge-info.py",
+      "description": "Checks bridge connection metadata.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "83947ef5a001d5be24435c125cfe8947ac259997fd8a9ffa9dac789585a63057"
+    },
+    {
+      "file": "development_diagnostics/check-box3-camera-only.py",
+      "original": "/tmp/check-box3-camera-only.py",
+      "description": "Requests camera detection over USB without motor commands.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "db6ec7774bf9aa049a2159bb70d36cb2ff1d8579faaf2c8c11fd5bbf63f2eab0"
+    },
+    {
+      "file": "development_diagnostics/check-stackforce-compatibility.py",
+      "original": "/tmp/check-stackforce-compatibility.py",
+      "description": "Reads COM11 chip/flash/security metadata; may reset/connect to the bootloader.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "c597b250854cad4d738fdf98f0e9be3688ae09b428f45a35d6c1cc71e8f9be9e"
+    },
+    {
+      "file": "development_diagnostics/probe-grove-com12.py",
+      "original": "/tmp/probe-grove-com12.py",
+      "description": "Probes the Grove USB serial connection on historical COM12.",
+      "kind": "hardware/network diagnostic reference (execution blocked)",
+      "sha256": "4bb02244f4b5e2e0533834a333121465da4fd15b85befe27b2492c8d454e263b"
+    },
+    {
+      "file": "test_runners/check_current_project.py",
+      "original": "/home/leowe/ece655/muse-box3-sensors-camera/scripts/check.py",
+      "description": "Runs the current project host-test verification entry point; use python3 scripts/check.py from the original repository after preparing dependencies.",
+      "kind": "test runner (original project context required)",
+      "sha256": "5a4c0cb6b3011f99c4abfd5bc1b46d994b24f23f113b02c60f9bc6e6bc02c071"
+    },
+    {
+      "file": "test_runners/check_archived_project.py",
+      "original": "/home/leowe/ece655/muse-box3-stackforce-archive-20261207-174106/project/scripts/check.py",
+      "description": "Runs the historical project verification entry point in its archived source/SDK environment; historical results are separate from current L298N tests.",
+      "kind": "test runner (original project context required)",
+      "sha256": "951101719cab2b87fa635a81d72707efa8a5e325c9ee7065e47f60d23dd97013"
+    }
+  ]
+}

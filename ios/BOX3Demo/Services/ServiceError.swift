@@ -1,4 +1,12 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct ConnectionTestResult: Sendable, Equatable {
+    var ok: Bool
+    var text: String
+}
 
 /// Failures from any of the three services, worded for the screen.
 enum ServiceError: Error, Equatable, Sendable {

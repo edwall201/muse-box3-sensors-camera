@@ -41,7 +41,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 ESPRESSIF_VID = 0x303A
 REPLY_PREFIX = "@camera_detect "
-REPLY_TIMEOUT_S = 3.0
+# grove_camera_detect can wait 5 s for the camera, then spend up to 15 s
+# detecting/retrying. Allow transport overhead before declaring it lost.
+REPLY_TIMEOUT_S = 25.0
 DIRECTIONS = {"up", "down", "left", "right"}
 MAX_BODY = 4096
 
@@ -238,7 +240,7 @@ def http_loop(args, hub, stop, password):
             stop.wait(0.2)
             continue
         if conn is None:
-            conn = http.client.HTTPConnection(host, port, timeout=REPLY_TIMEOUT_S + 2)
+            conn = http.client.HTTPConnection(host, port, timeout=REPLY_TIMEOUT_S)
         t0 = time.monotonic()
         try:
             try:
@@ -280,9 +282,14 @@ def make_handler(hub, telemetry, remote):
             pass
 
         def send_body(self, status, body, ctype):
+            # This handler uses HTTP/1.0 and closes after each finite reply.
+            # OkHttp sends keep-alive by default and otherwise may pool the
+            # closed socket, failing its next POST with unexpected EOF.
+            self.close_connection = True
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
@@ -290,9 +297,9 @@ def make_handler(hub, telemetry, remote):
         def send_json(self, status, obj):
             self.send_body(status, json.dumps(obj).encode(), "application/json")
 
-        def send_file(self, name):
+        def send_file(self, name, ctype="text/html; charset=utf-8"):
             with open(os.path.join(HERE, name), "rb") as f:
-                self.send_body(200, f.read(), "text/html; charset=utf-8")
+                self.send_body(200, f.read(), ctype)
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
@@ -300,6 +307,8 @@ def make_handler(hub, telemetry, remote):
                 self.send_file("index.html")
             elif path in ("/remote", "/remote.html"):
                 self.send_file("remote.html")
+            elif path == "/calibration.js":
+                self.send_file("calibration.js", "text/javascript; charset=utf-8")
             elif path == "/remote-info":
                 # The phone address and key, only for a page open on this computer.
                 if self.client_address[0] not in ("127.0.0.1", "::1"):

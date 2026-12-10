@@ -35,6 +35,7 @@ typedef struct {
 #define ESP_ERR_TIMEOUT 0x107
 #define ESP_ERR_NOT_ALLOWED 0x10C
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_INVALID_ARG 0x102
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1

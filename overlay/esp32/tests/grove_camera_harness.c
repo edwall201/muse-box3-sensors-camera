@@ -362,6 +362,11 @@ static void test_presence(void) {
     atomic_store(&s_busy, false);
 }
 int main(void) {
+    i2c_bus_handle_t bus = (void *)99;
+    assert(grove_i2c_acquire(NULL, 0) == ESP_ERR_INVALID_ARG);
+    assert(grove_i2c_acquire(&bus, -1) == ESP_ERR_INVALID_ARG);
+    create_fail = 1;
+    assert(grove_i2c_acquire(&bus, 0) == ESP_ERR_NO_MEM && !bus && !atomic_load(&s_busy));
     create_fail = 1; assert(!capture(HEALTHY)); create_fail = 0;
     device_fail = 1; assert(!capture(HEALTHY)); device_fail = 0;
     assert(capture(HEALTHY)); assert(command_count == 3 && sample_count == 1);
@@ -395,6 +400,17 @@ int main(void) {
     assert(grove_camera_console_command("camera_test")); /* shares the one test slot */
     mode = HEALTHY; pending = cursor = 0; created_task(NULL);
     assert(task_deleted == 2 && !atomic_load(&s_console_busy));
+    /* A distance operation owns the same lock as camera and presence. */
+    int commands_before = command_count;
+    assert(grove_i2c_acquire(&bus, 0) == ESP_OK && bus == (void *)1);
+    int best;
+    assert(grove_camera_presence(&best) == ESP_ERR_INVALID_STATE);
+    assert(grove_i2c_acquire(&bus, 40) == ESP_ERR_INVALID_STATE && !bus);
+    assert(atomic_load(&s_busy) && command_count == commands_before);
+    grove_i2c_release();
+    assert(!atomic_load(&s_busy));
+    assert(grove_i2c_acquire(&bus, 0) == ESP_OK && bus == (void *)1);
+    grove_i2c_release();
     puts("PASS Grove: 3.3V pins, fragmented I2C, stale frames, NACK, deadlines, errors, JPEG validation, "
          "on-board detection, labels, busy and recovery");
     return 0;

@@ -73,19 +73,28 @@ def main():
     defaults = [sdk / "sdkconfig.defaults", sdk / "devices/sdkconfig.muse"]
     defaults += [sdk / ("devices/sdkconfig.muse-espressif-box-3" + suffix)
                  for suffix in ["", "-dht11", "-voice", "-call-button", "-grove-camera",
-                                "-wakeword", "-presence", "-light"]]
+                                "-wakeword", "-presence", "-light", "-l298n"]]
     if token_file.exists():
         defaults.append(token_file)
-    subprocess.run([*idf, "-B", str(build), "-DIDF_TARGET=esp32s3",
-                    "-DSDKCONFIG=" + str(build / "sdkconfig"),
-                    "-DSDKCONFIG_DEFAULTS=" + ";".join(map(str, defaults)), "build"],
-                   cwd=sdk, check=True)
+    command = [*idf, "-B", str(build), "-DIDF_TARGET=esp32s3",
+               "-DSDKCONFIG=" + str(build / "sdkconfig"),
+               "-DSDKCONFIG_DEFAULTS=" + ";".join(map(str, defaults))]
+    fingerprint = (sdk.parent / ".box3-profile.sha256").read_bytes()
+    configured = build / ".box3-configured-profile.sha256"
+    # Reused build directories can otherwise compile new sources against an
+    # old sdkconfig without processing newly introduced Kconfig options.
+    if not configured.exists() or configured.read_bytes() != fingerprint:
+        subprocess.run([*command, "reconfigure"], cwd=sdk, check=True)
+    subprocess.run([*command, "build"], cwd=sdk, check=True)
     config = (build / "sdkconfig").read_text()
     for line in ["CONFIG_HOMEHUB_DHT_SENSOR=y", "CONFIG_HOMEHUB_BOX3_CALL_BUTTON=y",
                  "CONFIG_HOMEHUB_BOX3_GROVE_CAMERA=y", "CONFIG_MUSE_REALTIME_VOICE=y",
                  "CONFIG_HOMEHUB_BOX3_WAKE_WORD=y",
                  "CONFIG_HOMEHUB_BOX3_PRESENCE=y", "CONFIG_HOMEHUB_BOX3_PRESENCE_GREET=y",
                  "CONFIG_HOMEHUB_BOX3_PRESENCE_NOTIFY=y", "CONFIG_HOMEHUB_BOX3_WEB=y",
+                 "CONFIG_HOMEHUB_BOX3_L298N=y",
+                 "CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW=y",
+                 "CONFIG_LWIP_MAX_SOCKETS=16",
                  "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4",
                  "CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0",
                  "CONFIG_HOMEHUB_DMA_RESERVE_KB=64",
@@ -93,6 +102,7 @@ def main():
         if line not in config.splitlines():
             raise SystemExit("Profile setting was not applied: " + line)
     (build / "sdkconfig").chmod(0o600)
+    configured.write_bytes(fingerprint)
     print("BOX-3 firmware:", build / "muse-gadget.bin")
 
 

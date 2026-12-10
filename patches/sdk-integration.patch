@@ -187,7 +187,7 @@ index 7818684..279fbd6 100644
      esp_https_ota
      app_update
      esp_app_format
-@@ -119,6 +124,34 @@ endif()
+@@ -119,6 +124,41 @@ endif()
  if(CONFIG_HOMEHUB_SENSECAP_SENSORS)
      list(APPEND GADGET_SRCS "sensecap_sensors.c")
  endif()
@@ -196,6 +196,7 @@ index 7818684..279fbd6 100644
 +endif()
 +if(CONFIG_HOMEHUB_BOX3_GROVE_CAMERA)
 +    list(APPEND GADGET_SRCS "grove_camera.c")
++    list(APPEND GADGET_SRCS "distance_sensor.cpp" "vl53l0x/VL53L0X.cpp")
 +endif()
 +if(CONFIG_HOMEHUB_BOX3_PRESENCE)
 +    list(APPEND GADGET_SRCS "presence.c")
@@ -219,10 +220,16 @@ index 7818684..279fbd6 100644
 +if(CONFIG_HOMEHUB_BOX3_LIGHT)
 +    list(APPEND GADGET_SRCS "light.c")
 +endif()
++if(CONFIG_HOMEHUB_BOX3_L298N)
++    list(APPEND GADGET_SRCS "l298n_motor.c")
++endif()
++if(CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW)
++    list(APPEND GADGET_SRCS "person_follow.c")
++endif()
  if(CONFIG_HOMEHUB_RETERMINAL_SHT4X)
      list(APPEND GADGET_SRCS "reterminal_sht4x.c")
  endif()
-@@ -146,6 +179,10 @@ idf_component_register(
+@@ -146,6 +186,10 @@ idf_component_register(
      REQUIRES ${GADGET_REQUIRES}
  )
  
@@ -263,7 +270,7 @@ index f70c11d..00744cd 100644
      config HOMEHUB_FAST_GCM
          bool "Faster AES-GCM GHASH (chips without a GCM engine)"
          depends on MBEDTLS_HARDWARE_AES && !MBEDTLS_HARDWARE_GCM
-@@ -538,6 +557,157 @@ menu "ESP32 Device SDK"
+@@ -538,6 +557,241 @@ menu "ESP32 Device SDK"
              switch is on, the button keeps its setup role (tap to confirm
              pairing, hold to reset).
  
@@ -307,6 +314,90 @@ index f70c11d..00744cd 100644
 +            The first press while the screen sleeps wakes it. Return to
 +            the home screen before using it. Do not share GPIO41 with
 +            the optional dock I2C SDA bus.
++
++    config HOMEHUB_BOX3_L298N
++        bool "L298N motor direction test on BOX-3"
++        depends on MUSE_BOARD_ESPRESSIF_BOX_3 && SPIRAM
++        default n
++        help
++            Brushed DC motor groups on channel A and optional B: forward one
++            second, disabled 100 ms, backward one second, then disabled. USB
++            >motor_test runs one cycle; >motor_stop interrupts both sides.
++            Remove the ENA jumper, and ENB jumper when B is enabled.
++            Use independent motor power and a shared ground; no dock SD card.
++
++    config HOMEHUB_BOX3_L298N_IN1_GPIO
++        int "L298N IN1 GPIO"
++        depends on HOMEHUB_BOX3_L298N
++        range 9 42
++        default 10
++        help
++            Choose distinct free pins from 9, 10, 11, 12, 14 (PMOD2), or
++            42 (PMOD1 IO1). GPIO13 is reserved for DHT11 and rejected.
++
++    config HOMEHUB_BOX3_L298N_IN2_GPIO
++        int "L298N IN2 GPIO"
++        depends on HOMEHUB_BOX3_L298N
++        range 9 42
++        default 11
++
++    config HOMEHUB_BOX3_L298N_ENA_GPIO
++        int "L298N ENA GPIO (remove ENA jumper)"
++        depends on HOMEHUB_BOX3_L298N
++        range 9 42
++        default 12
++
++    config HOMEHUB_BOX3_L298N_CHANNEL_B
++        bool "Enable L298N channel B alongside channel A"
++        depends on HOMEHUB_BOX3_L298N
++        default n
++        help
++            Run both sides together. Wire IN3/IN4/ENB and remove ENB jumper.
++            Two motors per side may be wired in parallel if their combined
++            current is within the bridge, supply and module thermal limits.
++
++    config HOMEHUB_BOX3_L298N_IN3_GPIO
++        int "L298N IN3 GPIO"
++        depends on HOMEHUB_BOX3_L298N_CHANNEL_B
++        range 9 42
++        default 9
++
++    config HOMEHUB_BOX3_L298N_IN4_GPIO
++        int "L298N IN4 GPIO"
++        depends on HOMEHUB_BOX3_L298N_CHANNEL_B
++        range 9 42
++        default 14
++
++    config HOMEHUB_BOX3_L298N_ENB_GPIO
++        int "L298N ENB GPIO (remove ENB jumper)"
++        depends on HOMEHUB_BOX3_L298N_CHANNEL_B
++        range 9 42
++        default 42
++
++    config HOMEHUB_BOX3_L298N_INVERT_B
++        bool "Reverse channel B polarity relative to A"
++        depends on HOMEHUB_BOX3_L298N_CHANNEL_B
++        default n
++        help
++            Use for opposite motor mounting/lead orientation, after checking
++            actual wheel rotation with the chassis raised.
++
++    config HOMEHUB_BOX3_PERSON_FOLLOW
++        bool "Opt-in person following with camera box distance estimates"
++        depends on HOMEHUB_BOX3_GROVE_CAMERA && HOMEHUB_BOX3_L298N_CHANNEL_B
++        default n
++        help
++            USB >follow_start or Android Auto enables camera-guided PWM.
++            Stops at 500 mm and resumes beyond 600 mm. Never starts at boot.
++            STOP cancels; Android starts require a continuing app heartbeat.
++
++    config HOMEHUB_BOX3_L298N_TEST_ON_BOOT
++        bool "Run motor direction test once after startup"
++        depends on HOMEHUB_BOX3_L298N
++        default n
++        help
++            If enabled, every boot runs the two-direction test once. Otherwise
++            the motor remains disabled until USB >motor_test is entered.
 +
 +    config HOMEHUB_BOX3_LIGHT
 +        bool "External light on BOX-3 (light.set)"
@@ -434,7 +525,7 @@ index f3f7efb..bad84f6 100644
  #include "freertos/idf_additions.h"
  #endif
  #include "esp_timer.h"
-@@ -67,7 +67,28 @@
+@@ -67,7 +67,31 @@
  #include "ota.h"
  #include "link_pairing.h"
  #include "bug_report.h"
@@ -456,6 +547,9 @@ index f3f7efb..bad84f6 100644
 +#if CONFIG_HOMEHUB_BOX3_LIGHT
 +#include "light.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_L298N
++#include "l298n_motor.h"
++#endif
  #include "diagnostic_log.h"
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
 +#include "box3_device.h"
@@ -463,7 +557,7 @@ index f3f7efb..bad84f6 100644
  #if CONFIG_HOMEHUB_VOICE
  #include "voice.h"
  #endif
-@@ -90,6 +111,9 @@
+@@ -90,6 +114,9 @@
  #elif CONFIG_MUSE_P4_CSI_CAMERA
  #include "boards/p4_csi_camera.h"
  #define camera_capture_base64 p4_csi_camera_capture
@@ -473,7 +567,7 @@ index f3f7efb..bad84f6 100644
  #endif
  #if CONFIG_MUSE_ENABLED
  #include "muse_glue.h"
-@@ -1654,7 +1678,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
+@@ -1654,7 +1681,7 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
  }
  #endif
  
@@ -482,7 +576,7 @@ index f3f7efb..bad84f6 100644
  typedef struct {
      noise_ctrl_session_generation_t session_generation;
      char request_id[64];
-@@ -1684,6 +1708,27 @@ static void watcher_camera_capture_task(void *arg) {
+@@ -1684,6 +1711,27 @@ static void watcher_camera_capture_task(void *arg) {
  }
  #endif
  
@@ -510,7 +604,7 @@ index f3f7efb..bad84f6 100644
  // ---- WebSocket command callbacks -------------------------------------------
  
  typedef enum {
-@@ -1991,7 +2036,7 @@ static cJSON *on_ws_command(
+@@ -1991,7 +2039,7 @@ static cJSON *on_ws_command(
          return result;
      }
  #endif
@@ -519,7 +613,7 @@ index f3f7efb..bad84f6 100644
      if (strcmp(command, "camera.capture") == 0) {
          watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
          if (!args) return command_error("out_of_memory", "failed to allocate camera request");
-@@ -2007,11 +2052,54 @@ static cJSON *on_ws_command(
+@@ -2007,11 +2055,54 @@ static cJSON *on_ws_command(
          return async;
      }
  #endif
@@ -574,7 +668,7 @@ index f3f7efb..bad84f6 100644
  #if CONFIG_HOMEHUB_SENSECAP_SENSORS
      if (strcmp(command, "sensors.read") == 0) {
          return sensecap_sensors_command();
-@@ -2858,6 +2946,24 @@ void app_run(void) {
+@@ -2858,6 +2949,27 @@ void app_run(void) {
  #if CONFIG_HOMEHUB_VOICE
      voice_init();
  #endif
@@ -586,6 +680,9 @@ index f3f7efb..bad84f6 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_LIGHT
 +    light_init();
++#endif
++#if CONFIG_HOMEHUB_BOX3_L298N
++    l298n_motor_start();
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_WAKE_WORD
 +    wake_word_start();
@@ -945,7 +1042,7 @@ diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
 index 1602c22..4483035 100644
 --- a/esp32/main/sdk_token_console.c
 +++ b/esp32/main/sdk_token_console.c
-@@ -29,6 +29,24 @@
+@@ -29,6 +29,31 @@
  #include "soc/soc_caps.h"
  
  #include "identity.h"
@@ -954,6 +1051,7 @@ index 1602c22..4483035 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
 +#include "grove_camera.h"
++#include "distance_sensor.h"
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +#include "presence.h"
@@ -967,18 +1065,28 @@ index 1602c22..4483035 100644
 +#if CONFIG_HOMEHUB_BOX3_LIGHT
 +#include "light.h"
 +#endif
++#if CONFIG_HOMEHUB_BOX3_L298N
++#include "l298n_motor.h"
++#endif
++#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
++#include "person_follow.h"
++#endif
  
  // The chip's own USB port, where it has one and the log goes to it.
  #define USJ_CONSOLE (SOC_USB_SERIAL_JTAG_SUPPORTED && \
-@@ -44,6 +62,24 @@ static const char *TAG = "link.sdk_token";
+@@ -44,6 +69,31 @@ static const char *TAG = "link.sdk_token";
  #define COMMAND_LINE_MAX 96
  
  bool sdk_token_console_command(const char *line) {
++#if CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW
++    if (person_follow_console_command(line)) return true;
++#endif
 +#if CONFIG_MUSE_BOARD_ESPRESSIF_BOX_3
 +    if (box3_device_console_command(line)) return true;
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_GROVE_CAMERA
 +    if (grove_camera_console_command(line)) return true;
++    if (distance_sensor_console_command(line)) return true;
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_PRESENCE
 +    if (presence_console_command(line)) return true;
@@ -991,6 +1099,9 @@ index 1602c22..4483035 100644
 +#endif
 +#if CONFIG_HOMEHUB_BOX3_LIGHT
 +    if (light_console_command(line)) return true;
++#endif
++#if CONFIG_HOMEHUB_BOX3_L298N
++    if (l298n_motor_console_command(line)) return true;
 +#endif
      if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
      const char *token = line + strlen(COMMAND);

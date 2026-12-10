@@ -78,6 +78,8 @@
   .dpad #pad-right { grid-area: 2 / 3; } .dpad #pad-down { grid-area: 3 / 2; }
   .remote-side { display: grid; gap: 8px; color: var(--muted); font-size: 12.5px; }
   .remote-side label { display: inline-flex; gap: 8px; align-items: center; }
+  .controls input[type="number"] { width: 5.5em; }
+  .controls select, .controls input[type="number"] { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
   kbd { font: 11.5px ui-monospace, SFMono-Regular, Consolas, monospace; border: 1px solid var(--line);
         border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--ink); }
 </style>
@@ -104,11 +106,15 @@
       <canvas id="world"></canvas>
       <div class="controls">
         <button id="reset">Reset car</button>
-        <button id="calib" title="Stand or sit 1.0 m from the camera, then press">Calibrate distance at 1.0 m</button>
+        <label>Known distance <input id="calib-distance" type="number" min="0.25" max="5" step="0.05" value="1.0"> m</label>
+        <button id="calib" title="In Live mode, place the detected subject at the measured distance with its box fully in view">Calibrate detected box</button>
+        <button id="calib-reset">Reset calibration</button>
         <button id="csv">Download CSV</button>
+        <label id="demo-label-wrap">Demo box <select id="demo-label"><option value="person">Person</option><option value="face">Face</option><option value="human">Human</option></select></label>
         <label id="walk-wrap"><input type="checkbox" id="walk"> Person walks by itself</label>
         <label><input type="checkbox" id="flip"> Flip left/right</label>
       </div>
+      <p class="note" id="calib-status" aria-live="polite"></p>
       <div class="remote" id="remote" hidden>
         <div class="dpad" aria-label="Remote control pad">
           <button id="pad-up" data-dir="up" title="Forward (W / ↑)">▲</button>
@@ -151,7 +157,7 @@
       <h2>Signal path</h2>
       <div class="stage" id="st1">
         <div class="num">1</div>
-        <div class="sname">Detection <small id="st1-src">BOX-3 camera.detect over USB</small></div>
+        <div class="sname">Detection <small id="st1-src">simulated camera.detect (demo)</small></div>
         <div class="vals" id="st1-v">waiting…</div>
       </div>
       <div class="link">↓ JSON: label, score, box x / y / w / h</div>
@@ -183,12 +189,12 @@
   </div>
 </main>
 
+<script src="calibration.js"></script>
 <script>
 "use strict";
 // ---- Parameters ---------------------------------------------------------
 const CFG = {
   HFOV: 54 * Math.PI / 180,   // OV5647 standard lens, horizontal field of view
-  FACE_W: 0.15,               // typical face width (m), used until calibrated
   TARGET: 1.0,                // distance the car keeps (m)
   LIMIT: 1.5,                 // proposal requirement: stay within 1.5 m
   TOO_CLOSE: 0.5,             // back off below this (m)
@@ -204,9 +210,9 @@ const CFG = {
   DEMO_HZ: 1.8, DEMO_LATENCY_S: 0.5,   // measured through the bridge: ~0.5 s per detection
   VIEW: { x0: -2.5, x1: 2.5, y0: -1.0, y1: 3.4 },
 };
-const DEFAULT_K = CFG.FACE_W / (2 * Math.tan(CFG.HFOV / 2));  // distance = K / box width
-let K = DEFAULT_K;
-try { const k = parseFloat(localStorage.getItem("followK")); if (k > 0) K = k; } catch (e) {}
+let calibrationStorage;
+try { calibrationStorage = localStorage; } catch (_) {}
+const calibration = new BoxCalibration.Calibration(calibrationStorage, CFG.HFOV);
 
 // ---- State --------------------------------------------------------------
 const S = {
@@ -214,6 +220,7 @@ const S = {
   bridge: { ok: false },
   truth: { x: 0.5, y: 1.9 },      // demo only: where the person really is
   est: null, lastSeen: -1e9, meas: null, boxes: [], bestBox: null,
+  activeLabel: "person", detectionGeneration: 0,
   detTimes: [], lastRtt: null, lastDetErr: null,
   car: null, ctrl: null,
   trail: [], hist: [], csv: [], t0: performance.now() / 1000,
@@ -272,33 +279,30 @@ function onDetect(source, result, rttMs) {
     S.lastDetErr = (result && (result.error || (result.payload && result.payload.error))) || "detection failed";
     S.boxes = []; S.bestBox = null;
     log("err", "RX camera.detect  error: " + S.lastDetErr);
-    renderStage1(); return;
+    renderStage1(); renderCalibration(); return;
   }
   S.lastDetErr = null;
   const p = result.payload || {};
-  const px = p.units === "pixels";
-  const flip = $("flip").checked;
-  S.boxes = (p.objects || []).filter((o) => o.w !== undefined).map((o) => {
-    let x = px ? o.x / 640 : o.x, y = px ? o.y / 480 : o.y, w = px ? o.w / 640 : o.w, h = px ? o.h / 480 : o.h;
-    if (flip) x = 1 - x;
-    return { label: o.label, score: o.score, x, y, w, h };
-  });
+  S.boxes = BoxCalibration.normalizeBoxes(p, $("flip").checked);
   S.inferMs = p.inference_ms; S.model = p.model;
-  let best = null;
-  for (const b of S.boxes) if (b.score >= CFG.MIN_SCORE && (!best || b.score > best.score)) best = b;
+  const best = BoxCalibration.selectBest(S.boxes, CFG.MIN_SCORE);
   S.bestBox = best;
   renderStage1();
+  if (best) S.activeLabel = BoxCalibration.labelOf(best.label);
   if (!best) {
-    log("rx", `RX camera.detect  count=${S.boxes.length}  no face ≥ ${CFG.MIN_SCORE}`);
+    renderCalibration();
+    log("rx", `RX camera.detect  count=${S.boxes.length}  no person / face / human ≥ ${CFG.MIN_SCORE}`);
     return;
   }
   const bearing = (best.x - 0.5) * CFG.HFOV;               // + = person to the camera's right
-  const d = clamp(K / Math.max(best.w, 0.02), 0.25, 5);
+  const d = clamp(calibration.distance(best, S.mode), 0.25, 5);
   const m = { x: d * Math.sin(bearing), y: d * Math.cos(bearing) };  // camera at origin, facing +y
-  const fresh = t - S.lastSeen > CFG.LOST_S || !S.est;
+  const label = BoxCalibration.labelOf(best.label);
+  const fresh = t - S.lastSeen > CFG.LOST_S || !S.est || S.meas?.label !== label;
   S.est = fresh ? m : { x: S.est.x + 0.6 * (m.x - S.est.x), y: S.est.y + 0.6 * (m.y - S.est.y) };
   S.lastSeen = t;
-  S.meas = { bearing, d, w: best.w };
+  S.meas = { bearing, d, w: best.w, label };
+  renderCalibration();
   pulse("st2");
   $("st2-v").textContent = `θ = ${sgn(deg(bearing), 1)}°   d = ${d.toFixed(2)} m   → room (${S.est.x.toFixed(2)}, ${S.est.y.toFixed(2)}) m`;
   log("rx", `RX camera.detect  ${best.label} ${best.score}  x=${best.x.toFixed(2)} w=${best.w.toFixed(2)}` +
@@ -329,14 +333,16 @@ function demoCamera(dt, t) {
   const d = Math.hypot(S.truth.x, S.truth.y), bearing = Math.atan2(S.truth.x, S.truth.y);
   const objects = [];
   if (S.truth.y > 0.15 && Math.abs(bearing) < CFG.HFOV / 2 && d < 4.5) {
-    const w = (K / d) * (1 + (Math.random() - 0.5) * 0.08);
+    const label = $("demo-label").value;
+    const w = Math.min(0.96, (BoxCalibration.defaultK(label, CFG.HFOV) / d) * (1 + (Math.random() - 0.5) * 0.08));
     let x = 0.5 + bearing / CFG.HFOV + (Math.random() - 0.5) * 0.02;
     if ($("flip").checked) x = 1 - x;
-    objects.push({ label: "face", score: 78 + Math.floor(Math.random() * 12),
-                   x, y: 0.42, w, h: Math.min(0.9, w * 1.6) });
+    objects.push({ label, score: 78 + Math.floor(Math.random() * 12),
+                   x, y: 0.5, w, h: Math.min(0.94, w * BoxCalibration.PROFILES[label].aspect) });
   }
   const result = { ok: true, payload: { model: "simulated", count: objects.length, units: "fraction", objects, inference_ms: 20 } };
-  setTimeout(() => { if (S.mode === "demo") onDetect("demo", result, Math.round(CFG.DEMO_LATENCY_S * 1000)); },
+  const generation = S.detectionGeneration;
+  setTimeout(() => { if (S.mode === "demo" && generation === S.detectionGeneration) onDetect("demo", result, Math.round(CFG.DEMO_LATENCY_S * 1000)); },
              CFG.DEMO_LATENCY_S * 1000);
 }
 
@@ -533,7 +539,7 @@ function drawCamera() {
     g.beginPath(); g.moveTo(w / 2, h - 14); g.lineTo(x, h - 14); g.stroke(); g.setLineDash([]);
     g.fillStyle = C.accent; g.fillText(`offset ${sgn((S.bestBox.x - 0.5) * 100)}% → θ`, Math.min(x, w / 2) + 4, h - 20);
   }
-  if (!S.boxes.length) { g.fillStyle = C.muted; g.fillText(S.lastDetErr ? "no frame" : "no face in view", 10, 20); }
+  if (!S.boxes.length) { g.fillStyle = C.muted; g.fillText(S.lastDetErr ? "no frame" : "no person / face / human in view", 10, 20); }
 }
 function drawChart(id, series, lo, hi, lines) {
   const { g, w, h } = fit($(id)), t1 = now(), t0 = t1 - 30;
@@ -572,6 +578,7 @@ function renderPanels() {
     $("pwm-" + side).textContent = `${sgn(pwm)}% ${pwm > 0 ? "FWD" : pwm < 0 ? "REV" : "   "}`;
   }
   if (!S.est && S.mode === "demo") $("st2-v").textContent = "—";
+  renderCalibration();
 }
 
 // ---- Main loop ----------------------------------------------------------
@@ -682,6 +689,7 @@ function setDrive(m) {
 }
 window.addEventListener("keydown", (e) => {
   if (S.drive !== "remote" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target?.isContentEditable || e.target?.closest?.("input, select, textarea, button")) return;
   if (e.code === "Space") { e.preventDefault(); remoteStop(); return; }
   const dir = KEYMAP[e.code];
   if (!dir) return;
@@ -718,8 +726,11 @@ function setMode(m, byUser) {
   $("mode-live").classList.toggle("on", m === "live");
   $("mode-demo").classList.toggle("on", m === "demo");
   $("walk-wrap").style.display = m === "demo" ? "" : "none";
+  $("demo-label-wrap").style.display = m === "demo" ? "" : "none";
   $("st1-src").textContent = m === "live" ? liveSource() : "simulated camera.detect (demo)";
-  S.est = null; S.meas = null; S.lastSeen = -1e9; S.boxes = []; S.bestBox = null; S.detTimes = [];
+  clearPerception(); S.detTimes = [];
+  S.activeLabel = m === "demo" ? $("demo-label").value : "person";
+  renderCalibration();
   $("st1-v").textContent = "waiting…"; $("st2-v").textContent = "—";
   resetCar();
   updateNote();
@@ -731,8 +742,8 @@ function updateNote() {
     return;
   }
   $("world-note").textContent = S.mode === "live"
-    ? "The BOX-3 stays on the desk, so its camera places the person in the room; the virtual car starts at the camera and steers to keep 1.0 m from that position. Distance comes from the face box width (calibrate once); on the real chassis the VL53L0X ToF sensor would measure it."
-    : "Drag anywhere on the map to move the person (dashed circle). The page turns that position into the same camera.detect boxes the BOX-3 sends, about 2 per second with 0.5 s delay, and the controller only sees those boxes.";
+    ? "The BOX-3 stays on the desk, so its camera places the person in the room; the virtual car starts at the camera and steers to keep 1.0 m from that position. Distance comes from the detected box width, with separate calibrations for person, face and human labels; on the real chassis the VL53L0X ToF sensor would measure it."
+    : "Drag anywhere on the map to move the person (dashed circle). The page turns that position into the same camera.detect boxes the BOX-3 sends, about 2 per second with 0.5 s delay, and the controller only sees those boxes. Choose Person, Face or Human to test each box profile. Demo geometry is independent of saved live calibrations.";
 }
 function setBridge(st) {
   S.bridge = st;
@@ -767,17 +778,55 @@ $("mode-live").onclick = () => setMode("live", true);
 $("mode-demo").onclick = () => setMode("demo", true);
 $("reset").onclick = () => { resetCar(); log("tx", "car reset to the camera"); };
 $("csv").onclick = downloadCsv;
+function clearPerception() {
+  S.detectionGeneration++;
+  S.est = null; S.meas = null; S.lastSeen = -1e9; S.boxes = []; S.bestBox = null;
+  S.ctrl.i = 0; S.ctrl.wasSeen = false;
+  $("st2-v").textContent = "—";
+}
+function freshCalibrationBox() {
+  return S.mode === "live" && S.bestBox && now() - S.lastSeen <= CFG.LOST_S &&
+    BoxCalibration.labelOf(S.bestBox.label) && BoxCalibration.fullyVisible(S.bestBox);
+}
+function renderCalibration() {
+  const label = S.mode === "demo" ? $("demo-label").value : S.activeLabel;
+  const profile = BoxCalibration.PROFILES[label];
+  const distance = Number($("calib-distance").value);
+  $("calib").disabled = !freshCalibrationBox() || !Number.isFinite(distance) || distance < 0.25 || distance > 5;
+  $("calib").textContent = `Calibrate ${profile.title.toLowerCase()} box`;
+  $("calib-reset").disabled = S.mode !== "live";
+  $("calib-reset").textContent = `Reset ${profile.title.toLowerCase()} calibration`;
+  $("calib-distance").disabled = S.mode !== "live";
+  const state = S.mode === "demo" ? "Demo geometry; live calibration is unchanged"
+    : calibration.calibrated(label) ? "Calibrated" : `Starting estimate: ${profile.width.toFixed(2)} m box width`;
+  let help = S.mode === "live" ? " Stand at the measured distance with the detected box fully inside the image, then calibrate. Body boxes may need more than 1 m to fit." : "";
+  if (S.mode === "live" && S.bestBox && !BoxCalibration.fullyVisible(S.bestBox)) help = " Box reaches an image edge; move farther back before calibrating.";
+  $("calib-status").textContent = `${profile.title} · ${state}.` + help;
+}
 $("calib").onclick = () => {
-  if (!S.bestBox || now() - S.lastSeen > CFG.LOST_S) { log("err", "calibration needs a face in view"); return; }
-  K = 1.0 * S.bestBox.w;
-  try { localStorage.setItem("followK", String(K)); } catch (e) {}
-  S.est = null; S.lastSeen = -1e9;
-  log("tx", `calibrated: face width ${S.bestBox.w.toFixed(3)} of the frame = 1.0 m`);
+  if (!freshCalibrationBox()) { log("err", "calibration needs a fresh, fully visible person, face or human box in Live mode"); return; }
+  const label = BoxCalibration.labelOf(S.bestBox.label);
+  const distance = Number($("calib-distance").value), width = S.bestBox.w;
+  try {
+    const stored = calibration.calibrate(label, width, distance);
+    clearPerception(); renderCalibration();
+    log("tx", `calibrated ${label}: box width ${width.toFixed(3)} of the frame = ${distance.toFixed(2)} m` + (stored ? " (saved in this browser)" : " (this session only; browser storage unavailable)"));
+  } catch (e) { log("err", e.message); }
 };
-$("calib").ondblclick = () => {
-  K = DEFAULT_K; try { localStorage.removeItem("followK"); } catch (e) {}
-  log("tx", "calibration reset to the default face width");
+$("calib-reset").onclick = () => {
+  if (S.mode !== "live") return;
+  const label = S.activeLabel, stored = calibration.reset(label);
+  clearPerception(); renderCalibration();
+  log("tx", `${label} calibration reset; other labels unchanged` + (stored ? "" : " (this session only; browser storage unavailable)"));
 };
+$("calib-distance").oninput = renderCalibration;
+$("demo-label").onchange = () => {
+  if (S.mode !== "demo") return;
+  S.activeLabel = $("demo-label").value;
+  clearPerception(); renderCalibration();
+  log("tx", `demo box → ${S.activeLabel}`);
+};
+$("flip").onchange = () => { clearPerception(); renderCalibration(); };
 const world = $("world");
 function dragTo(e) {
   if (S.mode !== "demo" || !view) return;
@@ -794,6 +843,7 @@ world.addEventListener("pointercancel", () => { dragging = false; });
 
 if (new URLSearchParams(location.search).has("walk")) $("walk").checked = true;
 updateNote();
+renderCalibration();
 showPhoneLink();
 log("tx", "simulation started");
 connectBridge();

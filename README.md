@@ -14,6 +14,7 @@ Muse realtime voice on the ESP32-S3-BOX-3, with a DHT11 sensor, a Grove Vision A
 | Realtime voice | The Muse SDK's built-in calls |
 | External button | GPIO41; press to start a call, press again to hang up |
 | Wake word | Say "Hey Muse" on the home screen to start a call; on-device microWakeWord model, no wiring |
+| L298N motor test | `>motor_test`: forward 1 second, backward 1 second, then stop; brushed DC motor groups on channels A/B |
 
 ## Hardware and wiring
 
@@ -87,7 +88,7 @@ After flashing, pair the BOX-3 in Muse and set up Wi-Fi. The camera and sensors 
 python3 scripts/check.py
 ```
 
-This runs 55 host tests covering the button, wake word, sensor, camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
+This runs host tests covering the button, wake word, sensors (including VL53L0X distance readings), camera, device registration, DMA memory, TLS reconnects and the chat connection. Build once first so ESP-IDF fetches the dependencies under test, such as cJSON.
 
 `camera.detect` needs a model flashed to the Grove with SenseCraft AI. It was tested on hardware with a Grove Vision AI V2 (firmware 2025.01.02, Face Detection model): from the BOX-3 USB console, where a run takes about 0.35 s, from Muse text chat, and in a Muse voice call, where asking whether anyone is in front of the camera used `camera.detect`. Before the retry was added, about one run in ten failed on an I2C timeout; the next 20 runs all succeeded.
 
@@ -164,6 +165,278 @@ With the light wired to GPIO38, Muse gets two commands: `light.set` switches it 
 
 Many relay modules switch on when their input is low. If yours does, the light is on when it should be off: set `CONFIG_HOMEHUB_BOX3_LIGHT_ACTIVE_LOW=y` in `overlay/esp32/devices/sdkconfig.muse-espressif-box-3-light` and rebuild.
 
+## VL53L0X distance reading
+
+A VL53L0X sharing the camera's I²C bus can be read on demand from the BOX-3
+USB console. Its SDA/SCL lines must connect to the same bus as the Grove:
+GPIO39 SDA and GPIO21 SCL, on the 3.3 V side, with a shared ground and
+appropriate sensor power. A connector on the Grove only acts as a wiring
+junction if it exposes that same bus; no Grove firmware forwarding is used.
+The VL53L0X uses 7-bit address `0x29`, alongside the Grove at `0x62`.
+
+With the Grove camera profile enabled, run:
+
+```text
+>distance_read
+@distance {"ok":true,"distance_mm":1000}
+```
+
+Each command takes a fresh single-shot measurement. The first read also
+initializes the sensor, loads its factory SPAD settings, and performs reference
+calibration. The read waits up to 5 seconds for a camera operation, and sensor
+polling has a 250 ms timeout per stage. Camera/presence and distance operations
+are serialized on the shared bus. There is no background distance polling.
+
+Failures return `"ok":false`, `"distance_mm":null`, and an `"error"` message.
+Missing sensors, transport failures, timeouts, and hardware-invalid or sentinel
+ranges are not reported as a zero-distance success. The next request retries
+initialization after a failure. This is a basic range reading, not person
+identification or a complete measurement-quality assessment.
+
+Firmware callers can use `distance_sensor_read(uint16_t *distance_mm)` from
+`main/distance_sensor.h`; only use the millimetre value when it returns `ESP_OK`.
+
+## L298N motor direction test
+
+### Android manual control
+
+In the Android app's Settings, enable **Drive physical L298N robot**, using
+the BOX-3 address and web password, then save. The Remote tab now controls
+the physical chassis directly; disabling this setting restores the simulation
+remote. No PC bridge or remote key is needed for physical control.
+
+For the first test, raise the wheels and close the simulation's Live page and
+any other photo/detection polling. Tap **Test motor connection (stops motors)**,
+then hold an arrow in Remote. Forward/reverse drive both sides; left/right
+pivot in place; forward plus a turn drives the outside side. Channel A is
+the left side, with the existing channel-B polarity inversion preserved.
+STOP, releasing the controls, leaving Remote, or backgrounding the app sends
+a stop. Independently, the motor task stops if no fresh manual direction command
+arrives for **500 ms**. A timed-out session rejects motion until a stop is received;
+the app clears held inputs on failures and requires another press after reconnecting.
+
+Manual driving uses continuous **20 kHz PWM**, maintained by a **20 ms** motor
+loop between the app's direction refreshes. The **Manual speed level** slider
+maps 20–100 to 65–100% running duty so low settings retain starting torque;
+it is not measured wheel speed. Starting gets a bounded 100 ms full-duty boost,
+then duty changes slew at 100 percentage points per second. Changing direction
+ramps both sides to zero and leaves both bridges disabled for 20 ms before
+switching polarity. Releasing, STOP, faults and the command timeout bypass the ramp.
+Older APKs also work; their former pulse-length slider now controls this speed level.
+It does not use person detection or distance to prevent manual collisions.
+Motor testing, following, and manual driving share exclusive motor ownership.
+In the physical Remote tab, **Auto: follow** explicitly starts the camera-only
+controller. **Remote control** or **STOP** ends following before manual driving.
+Auto holds at 500 mm and resumes beyond 600 mm. Keep the Remote screen open:
+the app sends heartbeats, and the robot stops following if none arrive for
+1500 ms. Manual PWM has a 500 ms command timeout; automatic PWM has its
+own 1500 ms camera/app watchdog checked every 20 ms. Following
+never starts at boot, on reconnect, or merely by opening Remote.
+
+Firmware provides authenticated `POST /motor/remote` on **port 50000**, with
+`X-BOX3: 1` and JSON
+such as `{"dirs":["up"],"speed":60}`. Use `"down"`, `"left"`, or `"right"`
+for other directions and an empty `dirs` array to stop in manual mode. Send
+`{"dirs":[],"action":"stop"}` to stop either controller. The existing BOX-3
+HTTP Basic credentials are required. Simulation `/remote/cmd` continues to
+control only the browser simulation.
+Motor requests run on a separate HTTP task from port-80 photos/detections, so
+slow camera replies cannot block motor heartbeats. The updated app selects
+port 50000 by default; keep the normal BOX-3 address in Settings. The saved
+**Motor-control port** field accepts 1–65535 and is used by connection tests
+and driving. If the firmware's motor port changes later, edit this field
+without reinstalling the app.
+
+`overlay/esp32/main/l298n_motor.c` controls **two-wire brushed DC motor groups**
+on L298N channels A and B together. For a four-wheel chassis, connect each
+side's two motors in parallel across that side's output pair, subject to the
+combined motor current and driver thermal limits. Both bridges initialize
+disabled. A separate FreeRTOS worker runs one test per request, keeping the camera, Muse
+and console tasks responsive:
+
+1. Both sides forward at full enable for 1 second.
+2. Disable both bridges for 100 ms before changing direction.
+3. Both sides backward at full enable for 1 second.
+4. Disable both bridges and leave them off until the next request.
+
+This is an open-loop direction test, not person-following or speed control.
+The disabled interval is a reversal pause, not a guarantee that motor current
+or mechanical motion has completely stopped. ENA low is a coast stop, as
+specified in the [L298 datasheet](https://www.st.com/resource/en/datasheet/l298.pdf).
+
+With all power disconnected, wire the following default assignment:
+
+| L298N connection | Connection |
+|---|---|
+| IN1 | BOX-3 GPIO10, PMOD2 IO5 |
+| IN2 | BOX-3 GPIO11, PMOD2 IO7 |
+| ENA | BOX-3 GPIO12, PMOD2 IO3; **remove the ENA jumper** |
+| IN3 | BOX-3 GPIO9, PMOD2 IO2 |
+| IN4 | BOX-3 GPIO14, PMOD2 IO6 |
+| ENB | BOX-3 GPIO42, PMOD1 IO1; **remove the ENB jumper** |
+| OUT1 / OUT2 | Left-side motor pair, connected in parallel across these terminals |
+| OUT3 / OUT4 | Right-side motor pair, connected in parallel across these terminals |
+| GND | BOX-3 GND and motor-supply GND |
+| Motor power input | An external supply suitable for the motor and driver module |
+
+Fit a 10 kΩ pull-down from each enable (ENA and ENB) to GND to keep both
+bridges disabled while the ESP32 resets. These enable jumpers are separate
+from a module's 5V regulator jumper; configure logic power according to your
+module's instructions. Never connect
+the motor power rail or 5 V to a BOX-3 GPIO, and do not power the motor from
+BOX-3 3V3. Keep the BOX-3 on its normal USB supply with a common ground.
+These pins cannot also serve the dock SD card. This driver does not replace
+the three-phase driver needed by the old robot's brushless wheel motors.
+
+From the USB console:
+
+```text
+>motor
+>motor_test
+>motor_stop
+```
+
+`motor` reports readiness, busy state, channel count and all configured pins.
+`motor_test` starts one sequence asynchronously; overlapping requests are rejected. Completion
+prints `@motor {"ok":true,"state":"stopped"}`. `motor_stop` interrupts the
+worker's wait and disables both bridges; completion reports `cancelled`.
+A GPIO failure on either side attempts to disable both bridges and all
+direction inputs, then reports an error. All direction inputs are set while
+both bridges are disabled, before either side is enabled.
+Physical forward/backward depends on motor-lead orientation. If the right side
+turns opposite to the left, correct its motor wiring with power disconnected
+or set `CONFIG_HOMEHUB_BOX3_L298N_INVERT_B=y` and rebuild.
+
+Pin configuration lives in
+`overlay/esp32/devices/sdkconfig.muse-espressif-box-3-l298n`. The permitted
+free GPIOs are 9, 10, 11, 12 and 14 on PMOD2, plus 42 on PMOD1 IO1. All six
+signals must use distinct pins. GPIO13 is reserved for the DHT11. Initialization
+rejects conflicting or unsupported pins before configuring any pins. For an
+A-only setup, disable `CONFIG_HOMEHUB_BOX3_L298N_CHANNEL_B` and rebuild; the
+original three-pin wiring still works in that mode.
+
+For a single automatic test after **each boot**, set
+`CONFIG_HOMEHUB_BOX3_L298N_TEST_ON_BOOT=y` in that profile and rebuild from a
+fresh generated configuration. It defaults off for command-driven testing.
+Firmware callers can use `l298n_motor_test_start()` and
+`l298n_motor_test_stop()` from `l298n_motor.h`; neither blocks for the test.
+
+## Person following on the L298N chassis
+
+`overlay/esp32/main/person_follow.c` runs the camera → steering → motor loop
+on the BOX-3. Mount the Grove camera on the robot, facing forward. Steering
+and distance both come from the detected box; the VL53L0X is not read by the
+follower. No browser, bridge or cloud is
+required. Android control uses Wi-Fi; the USB-started controller also works
+without Wi-Fi. This uses the existing L298N pins and
+Channel B polarity correction.
+
+Following is **off after every reset**. The build includes
+`CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW=y`. Select **Auto: follow** in the Android
+physical Remote screen, or use these USB commands for standalone following:
+
+```text
+>follow_start
+>follow
+>follow_stop
+```
+
+`>follow` returns `@follow` JSON: enabled/running, controller state, most recent
+`distance_mm` and `x_percent`, stop/resume distances, and wheel/camera mapping.
+`distance_mm:0` and `x_percent:-1` mean no valid current reading. These are the
+last completed check, not continuously updated telemetry; read them alongside
+the state. `running` can remain true while a cancelled sensor request finishes;
+the motors stop independently. `>motor_stop` also cancels following immediately.
+The existing `>motor_test` is rejected while following owns the motors. Stopping
+releases motor ownership independently of an in-flight sensor request; a new
+follower waits for the old sensor task to finish. Photos and external detection
+requests return a busy response while that task owns the camera.
+
+On the authenticated motor endpoint, `{"dirs":[],"drive":"auto"}` explicitly
+starts a network-controlled follower. Send `{"dirs":[],"action":"heartbeat"}`
+at intervals shorter than 1500 ms while controlling it. Empty status polls do
+not renew this lease, and late heartbeats cannot restart it. `drive:"remote"`
+or `action:"stop"` cancels following. Android sends the stop on network errors,
+STOP, leaving Remote, and backgrounding; reconnecting requires another explicit
+Auto selection. USB `>follow_start` is standalone and has no app lease.
+
+The controller selects the highest-scoring bounding box labelled `person`,
+`face` or `human` (case insensitive), at score **60 or higher**. It requires
+normalized frame coordinates (`units:"fraction"`) and rejects classification-only
+models or unknown pixel dimensions. Confirm the installed Grove model with
+`>camera_detect`. For a model whose verified person class has a different label,
+stop following and set the exact label, for example `>follow_label=class 0`.
+Only do this after checking what that class represents; `>follow_label=` restores
+the default labels. This selects a detection, not a particular person's identity;
+it may switch targets when multiple people are visible.
+
+The horizontal box centre determines proportional steering, with a deadband
+within 4% of the centre. Turning slows the inside wheel group; at the strongest
+turn it stops that side. **Channel A is assumed to drive the left side**,
+viewed from behind facing forward. While following is stopped:
+
+```text
+>follow_a_left=0
+>follow_mirror=1
+```
+
+Use the first only if A actually drives the right side; `=1` restores A-left.
+Use the second only for a horizontally mirrored camera; `=0` restores normal
+camera coordinates. These settings and the label override are RAM-only and
+reset on reboot. Confirm steering with raised wheels before a floor test.
+
+The camera's estimated distance gates all motion, including turns:
+
+- **At or below 500 mm:** stop. Resume only at **600 mm or farther**.
+- **500–600 mm:** retain the distance hold state to avoid oscillation.
+- **Missing person, invalid camera estimate, horizontal box clipping, an
+  estimated distance over 5 m, or a camera check taking over 2 seconds:**
+  remain stopped. Require two consecutive acceptable checks before moving.
+
+Automatic following uses **continuous 20 kHz hardware PWM** on ENA/ENB, with
+LEDC timer 2 and channels 6/7; the LCD keeps timer 1/channel 1. A dedicated
+motor loop runs every **20 ms**, independently of camera/I²C requests. The
+camera task publishes the latest accepted target and does not stop the motors
+merely to read another frame.
+
+Forward goals range from **65% near the hold band to 85% farther away**, with
+proportional left/right steering and a 50% floor for a moving inside wheel.
+Each stopped wheel gets a **100 ms full-duty startup boost**, then slews toward
+its goal at up to **100 percentage points per second**. Camera refreshes do not
+extend the boost. A zero goal stops that wheel immediately. These are initial
+open-loop settings to overcome starting friction, not calibrated wheel speeds;
+verify movement with the wheels raised before testing on the floor.
+Known stop/hold/error conditions bypass the ramp and disable both bridges.
+Independently, the motor task stops PWM if camera goals become older than
+**1500 ms** or an app-controlled session loses its heartbeat for **1500 ms**,
+even if the camera task is blocked. Fresh targets must be confirmed again
+after a stale gap. Automatic reversing and search turns remain disabled.
+The manual remote has its own 500 ms command watchdog. The one-shot direction
+test retains its one-second forward/backward timing.
+The existing Android app works unchanged and now shows automatic PWM telemetry.
+
+Distance uses the simulation's formula, `distance_m = K / normalized_box_width`,
+with a 54-degree horizontal field of view and default widths of 0.15 m for
+`face` and 0.45 m for `person`/`human`. These are estimates: pose, clothing,
+body size and model framing affect them. Horizontal clipping stops tracking;
+top/bottom cropping can still be tracked, but cannot be used for calibration.
+
+In Android Remote, enter **Known distance**, select **Preview (motors off)**,
+stand at that measured distance with the entire detected box inside the image,
+then select **Calibrate detected box**. Use 0.25–5 m; stand farther back for
+full body boxes. Preview uses the same detections and app heartbeat but never
+issues a motor pulse. Calibration stops Preview, saves `K = width × distance`
+for that label in BOX-3 NVS, and leaves following off. Face, person and human
+scales are separate and survive reboot. Recalibrate after changing models or
+framing. A verified custom person label uses the person scale.
+
+The motor endpoint accepts `drive:"preview"` to start motor-off Preview and
+`{"dirs":[],"action":"calibrate","distance_m":1.5}` to calibrate its fresh,
+fully visible box. Calibration never waits for camera I/O on the motor server.
+Calibrate or STOP Preview before selecting Auto. The 0.5 m threshold is a
+camera estimate, not a precise range measurement or obstacle detector; motor
+coasting also affects the stopping point. Verify it on the actual chassis.
+
 ## "Hey Muse" wake word
 
 Say **"Hey Muse"** while the BOX-3 shows the home screen and it starts a call, the same as pressing the call button. Nothing needs to be wired: the wake word listens to the idle microphone audio the voice task already reads, so it pauses by itself during calls and voice notes, and while the hardware mute switch is on.
@@ -220,7 +493,7 @@ To train a different word, change `target_word`, run the cells in order, and rep
 
 ## Person-following simulation
 
-The proposal's wheeled chassis has not arrived, so `simulation/` shows the person-following controller on a virtual chassis, driven by the BOX-3's real detections. Only the chassis is simulated: each `camera.detect` result travels over USB to the page, becomes a bearing and distance, goes through a heading and a distance PID loop, and ends as left and right wheel PWM duty for a differential-drive model. The page shows every stage of that signal path, the camera's boxes, a top view of the car keeping 1.0 m from the person (within the proposal's 1.5 m), and 30 s of distance and PWM telemetry, which **Download CSV** saves for the report.
+`simulation/` shows the person-following controller on a virtual chassis, driven by the BOX-3's real detections. Only the chassis is simulated: each `camera.detect` result travels over USB to the page, becomes a bearing and distance, goes through a heading and a distance PID loop, and ends as left and right wheel PWM duty for a differential-drive model. The page shows every stage of that signal path, the camera's boxes, a top view of the car keeping 1.0 m from the person (within the proposal's 1.5 m), and 30 s of distance and PWM telemetry, which **Download CSV** saves for the report.
 
 With the BOX-3 on USB, start the bridge and open the page:
 
@@ -242,9 +515,48 @@ python simulation/bridge.py --box3 192.168.1.50 --host 0.0.0.0 --key 4821
 
 The bridge signs in as `box3` and calls `GET /detect` back to back while the page is open, the same result `>camera_detect` prints on the console; pyserial is not needed. The page then shows the source as `BOX-3 camera.detect over Wi-Fi 192.168.1.50`. A wrong password or an unreachable BOX-3 shows as **Live unavailable** with the reason, and the bridge keeps retrying. A detection waits for a presence check that holds the camera, and none runs while a photo is being taken.
 
-Distance comes from the width of the face box: sit 1.0 m from the camera and press **Calibrate distance at 1.0 m** once (double-click it to reset). On the chassis the VL53L0X time-of-flight sensor would measure it instead. The BOX-3 stays on the desk, so the camera places the person in the room and the virtual car starts at the camera and follows that position. **Flip left/right** mirrors the boxes if the car turns the wrong way.
+Both USB and Wi-Fi detection requests allow 25 seconds for a response: the
+firmware may wait 5 seconds for the camera and spend up to 15 seconds detecting
+and retrying. Normal detections are much faster. The simulation still stops
+following when its last detection becomes stale; this timeout only prevents
+the bridge from abandoning a request while the firmware is still handling it.
 
-Without the BOX-3, open `simulation/index.html` directly, or pick **Demo**: drag on the map to move the person, or tick **Person walks by itself**. The page turns the person's position into the same detection boxes, at the BOX-3's measured rate and delay, and the controller sees only those.
+Distance comes from the detected box's width, with **separate calibrations for
+`person`, `face` and `human`** (case insensitive). The starting width estimates
+are 0.15 m for a face and 0.45 m for person/human body boxes. These are rough
+priors: body pose, clothing and the model's box boundaries change the estimate.
+Only supported labels scoring at least 60 can become the tracked target.
+
+To calibrate in **Live** mode, place the detected subject at a measured distance
+from the camera, enter that distance in **Known distance** (0.25–5 m), and click
+**Calibrate person/face/human box**. Keep the entire detection box inside the
+image; the button stays disabled for stale or clipped boxes. Use a larger known
+distance if a body does not fit at 1 m. The active label and whether its scale
+is calibrated appear below the controls. Calibrate again when changing models
+or framing conventions, even when their class names match.
+
+Each label's calibration is saved separately for this browser and site address.
+**Reset person/face/human calibration** resets only the active label. An old
+`followK` calibration is imported as **face only**, never as a body calibration.
+Demo uses independent default geometry, so changing a live calibration cannot
+change the demo's ground-truth distances.
+
+The BOX-3 stays on the desk, so the camera places the person in the room and the
+virtual car starts at the camera and follows that position. **Flip left/right**
+mirrors the boxes if the car turns the wrong way. This box-size calibration
+is stored in the browser. The physical chassis uses the same box-width formula
+with its own per-label calibration saved on the BOX-3.
+
+Without the BOX-3, open `simulation/index.html` directly, or pick **Demo**: drag on the map to move the person, or tick **Person walks by itself**. Choose **Demo box → Person / Face / Human** to exercise all three profiles. The page turns the person's position into the corresponding detection boxes, at the BOX-3's measured rate and delay, and the controller sees only those.
+
+After updating the simulation, restart the bridge and reload the page so it
+serves the new `calibration.js` helper. The standalone file page loads the helper
+from the same directory. Run the simulation checks independently of ESP-IDF:
+
+```sh
+node --test simulation/tests/*.test.js
+python3 -B -m unittest discover -s simulation/tests -p 'test_*.py' -v
+```
 
 **Remote control** switches the car from following to manual driving: hold W A S D or the arrow keys, or the on-screen pad (touch works, and several buttons can be held at once); Space or ■ stops, and the speed slider scales the commands. They go through the same slew limits, differential-drive mix and PWM stage as the follow controller, so the signal path, the telemetry and the CSV (column `drive`) show them the same way. The car stops as soon as nothing is held or the page loses focus, and driving forward is blocked while a tracked person is within 0.5 m in front (`GUARD`). Detections keep running meanwhile. **Auto: follow person** hands control back to the PID loops.
 
@@ -281,3 +593,16 @@ If you have an older `.sdk/`, preserve your local changes first, move the folder
 - `upstream.json`: the Muse SDK source, version and ESP-IDF version.
 
 This project is licensed under Apache-2.0 and is based on a pinned version of the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the original license and dependency information.
+
+## Android companion app
+
+The native Android app in [`android/`](android/README.md) mirrors the iOS app's
+Home, Camera, Alerts and simulation Remote tabs, including offline demo data.
+See its README for APK build/install instructions and connection settings.
+Remote defaults to the simulation bridge. Enable **Drive physical L298N robot**
+in Settings to use the authenticated BOX-3 motor endpoint instead, as described
+under Android manual control above. Installing the app does not flash the boards.
+
+The [iOS companion](ios/README.md) provides the same physical Remote settings,
+editable motor port, manual speed level, Auto following, motor-off Preview and
+camera calibration controls. Both apps retain the simulation bridge mode.

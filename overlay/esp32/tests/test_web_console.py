@@ -23,8 +23,10 @@ typedef int esp_err_t;
 #define MALLOC_CAP_8BIT 2
 #define CONFIG_HOMEHUB_DHT_SENSOR 1
 #define CONFIG_HOMEHUB_BOX3_LIGHT 1
+#define CONFIG_HOMEHUB_BOX3_L298N 1
+#define CONFIG_HOMEHUB_BOX3_PERSON_FOLLOW 1
 typedef void *httpd_handle_t;
-typedef struct { const char *auth; const char *x_box3; void *user_ctx; } httpd_req_t;
+typedef struct { const char *auth; const char *x_box3; void *user_ctx; size_t content_len; const char *body; size_t received; } httpd_req_t;
 typedef enum { HTTP_GET = 1, HTTP_POST = 3 } httpd_method_t;
 typedef struct {
     const char *uri;
@@ -33,11 +35,12 @@ typedef struct {
     void *user_ctx;
 } httpd_uri_t;
 typedef struct {
-    unsigned task_priority, stack_size, task_caps, server_port, max_open_sockets, max_uri_handlers;
+    unsigned task_priority, stack_size, task_caps, server_port, ctrl_port, max_open_sockets, max_uri_handlers;
+    unsigned recv_wait_timeout, send_wait_timeout;
     bool lru_purge_enable;
 } httpd_config_t;
 #define HTTPD_DEFAULT_CONFIG() { .task_priority = 5, .stack_size = 4096, .task_caps = 3, \
-    .server_port = 80, .max_open_sockets = 7, .max_uri_handlers = 8, .lru_purge_enable = false }
+    .server_port = 80, .ctrl_port = 32768, .max_open_sockets = 7, .max_uri_handlers = 8, .lru_purge_enable = false }
 #define HTTPD_RESP_USE_STRLEN -1
 typedef void esp_netif_t;
 typedef struct { struct { uint32_t addr; } ip; } esp_netif_ip_info_t;
@@ -57,10 +60,20 @@ esp_err_t httpd_resp_set_status(httpd_req_t *req, const char *status);
 esp_err_t httpd_resp_set_type(httpd_req_t *req, const char *type);
 esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *value);
 esp_err_t httpd_resp_send(httpd_req_t *req, const char *buf, ssize_t len);
+int httpd_req_recv(httpd_req_t *req, char *buf, size_t len);
+esp_err_t l298n_motor_remote_pulse(int, int, unsigned);
+esp_err_t person_follow_start(bool);
+esp_err_t person_follow_preview_start(void);
+esp_err_t person_follow_calibrate(double, const char **);
+void person_follow_stop(void);
+bool person_follow_enabled(void);
+bool person_follow_remote_heartbeat(void);
+bool person_follow_camera_in_use(void);
 int mbedtls_base64_decode(unsigned char *, size_t, size_t *, const unsigned char *, size_t);
 bool grove_camera_capture(char **jpeg_base64, const char **error);
 #include "cJSON.h"
 cJSON *grove_camera_detect(const char **error);
+cJSON *person_follow_status(void);
 bool light_set(bool on);
 bool light_is_on(void);
 void *heap_caps_malloc(size_t, unsigned);
@@ -77,7 +90,7 @@ class WebConsoleTest(unittest.TestCase):
             (out / "presence.h").write_text('#include "cJSON.h"\ncJSON *presence_status(void);\n')
             (out / "dht_sensor.h").write_text('#include "cJSON.h"\ncJSON *dht_sensor_command(void);\n')
             for name in ["config_store.h", "esp_heap_caps.h", "esp_http_server.h", "esp_log.h",
-                         "esp_netif.h", "grove_camera.h", "light.h", "mbedtls/base64.h", "sdkconfig.h"]:
+                         "esp_netif.h", "grove_camera.h", "light.h", "l298n_motor.h", "person_follow.h", "mbedtls/base64.h", "sdkconfig.h"]:
                 p = out / name
                 p.parent.mkdir(exist_ok=True)
                 p.write_text('#include "fakes.h"\n')

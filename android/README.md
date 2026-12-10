@@ -10,7 +10,7 @@ build; building or installing it does not flash either board.
 | Home | Presence, camera status, temperature in °C/°F, humidity, reading ages/staleness, arrival/departure history, optional light switch; polls every 3 seconds while visible and resumed | `GET /status`, `POST /light/on` and `/light/off` |
 | Camera | Take photo, Live sequential captures, frame count/timing, pinch/pan, save to Pictures/BOX-3, Android share sheet | `GET /photo.jpg` |
 | Alerts | Last 12 hours of ntfy messages, reconnecting foreground stream, attachment photos, unread badge, in-app banners and optional system notifications | `/<topic>/json` |
-| Remote | Auto/Remote mode, multi-touch D-pad, gamepad, speed, controller/wheel telemetry and Reset car | `POST /remote/cmd` on the simulation bridge |
+| Remote | Simulation Auto/Remote, D-pad, gamepad, speed and Reset car; physical L298N manual control, camera-only following and motor-off calibration Preview | `POST /remote/cmd` on the simulation bridge, or authenticated `POST /motor/remote` on BOX-3 |
 
 The colours, card layout, labels and workflow follow iOS, with Android Material
 navigation and native permission, photo and sharing flows. Demo data runs all
@@ -80,6 +80,33 @@ are computer serial ports; they are not addresses the phone can connect to.
 On the Android emulator, use `10.0.2.2:8765` to reach a bridge on the emulator's
 host, or a reachable LAN address for a bridge running elsewhere. A bridge inside
 WSL also needs Windows-to-WSL connectivity and firewall configuration.
+
+To test the physical chassis, install firmware providing `/motor/remote`, disable
+Demo data and enable **Drive physical L298N robot** in Settings, then save.
+This uses the BOX-3 address/password directly, with a dedicated motor connection
+on port 50000 by default; a bridge and remote key are not needed. The saved
+**Motor-control port** field in Settings can select a different port (1–65535)
+for both connection tests and driving without rebuilding/reinstalling the APK.
+Motor control runs separately from port-80 photo/detection requests. Raise the wheels for the first
+test. **Test motor connection** sends a stop. Hold directional buttons for
+repeated bounded pulses; releasing, STOP, or leaving Remote sends a stop.
+Each motor pulse independently ends within 60 ms, with a 20 ms disabled interval
+before it. The pulse-length slider changes duration, not measured motor speed.
+Select **Auto: follow** to use camera box size (no VL53L0X reading): stop around 0.5 m,
+resume beyond 0.6 m, and hold when the person or valid sensor readings are
+missing. Keep Remote visible; leaving it, STOP, network errors or backgrounding
+send a stop. The firmware also expires an app-started follower after 1500 ms
+without a heartbeat. It never restarts automatically on reconnect. Remote
+control switches back to manual; simulation reset remains unavailable on the
+physical chassis. Manual mode has no person/distance collision guard.
+Distance is an estimate, using separate face/person/human box scales. To tune
+it, enter a known distance (0.25–5 m), select **Preview (motors off)**, and keep
+the entire detection box inside the camera image. **Calibrate detected box**
+saves the detected label's scale on the BOX-3 and stops Preview. Calibrate or
+STOP before selecting Auto. Preview requires the app heartbeat but never drives
+the motors. Horizontal clipping stops following because the width is unreliable.
+Disable the physical setting to
+restore the simulation remote.
 
 The app permits HTTP only to private/loopback/link-local IP addresses, localhost,
 and `.local` names. Use an IP address for the BOX-3, which does not advertise mDNS.

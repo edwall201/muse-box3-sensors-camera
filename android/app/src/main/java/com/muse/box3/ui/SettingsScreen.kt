@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun SettingsScreen(model: AppModel, onClose: () -> Unit, required: Boolean) {
     var draft by remember(model.generation) { mutableStateOf(model.config) }
+    var motorPortText by remember(model.generation) { mutableStateOf(model.config.motorPort.toString()) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(model.settingsError) }
     val scope = rememberCoroutineScope()
@@ -36,7 +37,8 @@ import kotlinx.coroutines.launch
                         if (!draft.demo || draft.boxHost.isNotBlank()) baseUrl(draft.boxHost)
                         if (draft.bridgeHost.isNotBlank()) baseUrl(draft.bridgeHost)
                         baseUrl(draft.ntfyServer.ifBlank { "https://ntfy.sh" }, true)
-                        model.apply(draft)
+                        val next = if (draft.physicalRemote) draft.copy(motorPort = parseMotorPort(motorPortText)) else draft
+                        model.apply(next)
                     }.fold({ onClose() }, { error = it.message ?: "Could not save settings" })
                     saving = false
                 }
@@ -67,11 +69,26 @@ import kotlinx.coroutines.launch
                     Text("The topic must match the BOX-3 exactly. Alerts are received while this app is open; use the ntfy app for background delivery.", style = MaterialTheme.typography.bodySmall)
                 }
                 Panel {
-                    Text("Simulation bridge", style = MaterialTheme.typography.titleLarge)
-                    SettingField("Bridge address", draft.bridgeHost, "192.168.1.20:8765") { draft = draft.copy(bridgeHost = it) }
-                    SecretField("Remote key", draft.remoteKey) { draft = draft.copy(remoteKey = it) }
-                    TestButton("Test bridge connection") { Services(draft).testBridge() }
-                    Text("Use the address and key printed by simulation/bridge.py. Open the simulation page on that computer.", style = MaterialTheme.typography.bodySmall)
+                    Text("Remote control", style = MaterialTheme.typography.titleLarge)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Switch(checked = draft.physicalRemote, onCheckedChange = { draft = draft.copy(physicalRemote = it) })
+                        Text("Drive physical L298N robot")
+                    }
+                    if (draft.physicalRemote) {
+                        OutlinedTextField(motorPortText, onValueChange = { motorPortText = it },
+                            label = { Text("Motor-control port") }, placeholder = { Text("50000") },
+                            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth())
+                    } else {
+                        SettingField("Bridge address", draft.bridgeHost, "192.168.1.20:8765") { draft = draft.copy(bridgeHost = it) }
+                        SecretField("Remote key", draft.remoteKey) { draft = draft.copy(remoteKey = it) }
+                    }
+                    TestButton(if (draft.physicalRemote) "Test motor connection (stops motors)" else "Test bridge connection") {
+                        val next = if (draft.physicalRemote) draft.copy(motorPort = parseMotorPort(motorPortText)) else draft
+                        Services(next).testBridge()
+                    }
+                    Text(if (draft.physicalRemote) "Uses the BOX-3 address and web password above. No PC bridge is needed. Select Auto: follow or Remote control in the Remote tab; following starts only when requested."
+                        else "Use the address and key printed by simulation/bridge.py. Open the simulation page on that computer.", style = MaterialTheme.typography.bodySmall)
                 }
                 Text("Settings are encrypted with Android Keystore. Local devices use HTTP on your trusted network; remote servers require HTTPS.", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(16.dp))

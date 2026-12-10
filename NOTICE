@@ -12,6 +12,13 @@ External dependencies retain their own licenses, including esp-idf-lib/dht
 The Grove Vision AI V2 I2C transport follows Seeed Studio's SSCMA protocol.
 Reference implementation: https://github.com/Seeed-Studio/Seeed_Arduino_SSCMA
 
+The VL53L0X distance driver includes an ESP-IDF adaptation of Pololu's
+vl53l0x-arduino driver, revision 9f3773cb48d4e4e844d689cfc529a06f96d1d264.
+Copyright (c) 2017-2022 Pololu Corporation; MIT license, with portions derived
+from STMicroelectronics' API under BSD-3-Clause terms. Full notices are in
+overlay/esp32/main/vl53l0x/LICENSE.txt.
+https://github.com/pololu/vl53l0x-arduino
+
 The optional "Hey Muse" wake word uses Espressif esp-tflite-micro 1.4.1
 (TensorFlow Lite Micro, Apache-2.0), Espressif esp-nn 1.5.0 (Apache-2.0) and
 esphome/esp-micro-speech-features 1.2.3 (the TensorFlow Lite Micro audio

@@ -34,12 +34,40 @@ class ServicesTest {
         assertEquals("/remote/cmd", request.path); assertNull(request.getHeader("Authorization"))
         assertEquals("0042", org.json.JSONObject(request.body.readUtf8()).getString("key"))
     }
+    @Test fun physicalRemoteUsesBoxAuthenticationAndNeverTheSimulationBridge() = runTest {
+        val config = Config(boxHost = server.url("/").toString(), password = "secret",
+            bridgeHost = "192.0.2.1:8765", remoteKey = "unused", physicalRemote = true, motorPort = 54321)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"telemetry":{"drive":"remote","state":"PULSE"},"age_s":0}"""))
+        val client = Services.defaultClient().newBuilder().addInterceptor { chain ->
+            assertEquals(54321, chain.request().url.port)
+            chain.proceed(chain.request().newBuilder().url(server.url("/motor/remote")).build())
+        }.build()
+        assertTrue(Services(config, client).send(RemoteCommand("unused", setOf("up", "left"), 40)).fresh)
+        val request = server.takeRequest()
+        assertEquals("/motor/remote", request.path)
+        assertEquals(Credentials.basic("box3", "secret"), request.getHeader("Authorization"))
+        assertEquals("1", request.getHeader("X-BOX3"))
+        val body = org.json.JSONObject(request.body.readUtf8())
+        assertEquals(40, body.getInt("speed"))
+        assertEquals(2, body.getJSONArray("dirs").length())
+        assertTrue(Config.from(config.json()).physicalRemote)
+        assertFalse(Config.from(org.json.JSONObject("{} ")).physicalRemote)
+    }
     @Test fun preservesBusyReasonAndDoesNotFollowRedirectWithPassword() = runTest {
         server.enqueue(MockResponse().setResponseCode(503).setBody("Camera is busy"))
         assertTrue(runCatching { api().status() }.exceptionOrNull()!!.message!!.contains("Camera is busy"))
         server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://example.com/stolen"))
         assertTrue(runCatching { api().status() }.exceptionOrNull()!!.message!!.contains("302"))
         assertEquals(2, server.requestCount)
+    }
+    @Test fun testingMotorConnectionExplicitlyStopsAnAutoFollower() = runTest {
+        val config = Config(boxHost = server.url("/").toString(), password = "secret",
+            physicalRemote = true, motorPort = server.port)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"telemetry":{"drive":"remote","state":"STOP"},"age_s":0}"""))
+        assertTrue(Services(config).testBridge().contains("motors stopped"))
+        val body = org.json.JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("stop", body.getString("action"))
+        assertEquals(0, body.getJSONArray("dirs").length())
     }
     @Test fun historyAndStreamUseEncodedTopicAndCursor() = runTest {
         server.enqueue(MockResponse().setBody("""{"event":"open"}

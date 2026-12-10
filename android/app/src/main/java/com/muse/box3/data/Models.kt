@@ -9,18 +9,24 @@ import org.json.JSONObject
 data class Config(
     val boxHost: String = "", val password: String = "",
     val ntfyServer: String = "https://ntfy.sh", val topic: String = "",
-    val bridgeHost: String = "", val remoteKey: String = "", val demo: Boolean = false
+    val bridgeHost: String = "", val remoteKey: String = "", val demo: Boolean = false,
+    val physicalRemote: Boolean = false, val motorPort: Int = 50000
 ) {
     val usable get() = demo || boxHost.isNotBlank()
     fun json() = JSONObject().put("boxHost", boxHost).put("password", password)
         .put("ntfyServer", ntfyServer).put("topic", topic).put("bridgeHost", bridgeHost)
-        .put("remoteKey", remoteKey).put("demo", demo)
+        .put("remoteKey", remoteKey).put("demo", demo).put("physicalRemote", physicalRemote).put("motorPort", motorPort)
     companion object {
         fun from(j: JSONObject) = Config(j.text("boxHost").orEmpty(), j.text("password").orEmpty(),
             j.text("ntfyServer") ?: "https://ntfy.sh", j.text("topic").orEmpty(),
-            j.text("bridgeHost").orEmpty(), j.text("remoteKey").orEmpty(), j.flag("demo") ?: false)
+            j.text("bridgeHost").orEmpty(), j.text("remoteKey").orEmpty(), j.flag("demo") ?: false,
+            j.flag("physicalRemote") ?: false,
+            j.number("motorPort")?.takeIf { it in 1.0..65535.0 && it % 1.0 == 0.0 }?.toInt() ?: 50000)
     }
 }
+
+fun parseMotorPort(input: String): Int = input.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+    ?: error("Enter a motor-control port from 1 to 65535.")
 
 fun baseUrl(input: String, secureDefault: Boolean = false): HttpUrl {
     val text = input.trim().trimEnd('/')
@@ -89,26 +95,31 @@ data class Alert(val id: String, val time: Long, val title: String, val message:
 
 data class Telemetry(val drive: String?, val state: String?, val command: String?, val distance: Double?,
     val pwmL: Double?, val pwmR: Double?, val v: Double?, val w: Double?, val tracked: Boolean?)
-data class RemoteReply(val telemetry: Telemetry?, val age: Double?) {
+data class CameraCalibration(val ready: Boolean, val label: String?, val calibrated: Boolean, val width: Double?)
+data class RemoteReply(val telemetry: Telemetry?, val age: Double?, val camera: CameraCalibration? = null, val notice: String? = null) {
     val fresh get() = telemetry != null && age != null && age >= 0 && age <= 1.5
     companion object {
         fun parse(j: JSONObject): RemoteReply {
             require(j.flag("ok") != false) { "Bridge rejected the command" }
             val t = j.optJSONObject("telemetry")
+            val camera = j.optJSONObject("follow")?.let {
+                CameraCalibration(it.flag("calibration_ready") == true, it.text("box_label"), it.flag("calibrated") == true, it.number("box_width"))
+            }
             return RemoteReply(t?.let { Telemetry(it.text("drive"), it.text("state"), it.text("cmd"), it.number("dist"),
-                it.number("pwmL"), it.number("pwmR"), it.number("v"), it.number("w"), it.flag("tracked")) }, j.number("age_s"))
+                it.number("pwmL"), it.number("pwmR"), it.number("v"), it.number("w"), it.flag("tracked")) }, j.number("age_s"), camera, j.text("notice"))
         }
     }
 }
 
 data class RemoteCommand(val key: String, val dirs: Set<String> = emptySet(), val speed: Int = 60,
-    val drive: String? = null, val action: String? = null) {
+    val drive: String? = null, val action: String? = null, val calibrationDistance: Double? = null) {
     fun json(): JSONObject {
         val directions = org.json.JSONArray()
         listOf("up", "down", "left", "right").filter { it in dirs }.forEach(directions::put)
         return JSONObject().put("key", key).put("dirs", directions).put("speed", speed.coerceIn(20, 100)).also {
             if (drive != null) it.put("drive", drive)
             if (action != null) it.put("action", action)
+            if (calibrationDistance != null) it.put("distance_m", calibrationDistance)
         }
     }
 }

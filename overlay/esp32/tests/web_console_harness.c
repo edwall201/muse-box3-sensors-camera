@@ -19,13 +19,61 @@ static int starts, stops, start_fail;
 static httpd_config_t started;
 static httpd_uri_t routes_seen[8];
 static int route_count;
+static int motor_starts, motor_stops;
+static httpd_config_t motor_config;
+static httpd_uri_t motor_route;
+static int motor_calls, motor_a, motor_b, motor_error;
+static unsigned motor_ms;
+static bool follow_active, follow_running, lease_alive = true;
+static bool follow_preview, calibration_saved;
+static int follow_starts, follow_stops, follow_heartbeats;
+esp_err_t person_follow_start(bool network_lease) {
+    assert(network_lease); follow_starts++; follow_active = follow_running = true; follow_preview = false; return ESP_OK;
+}
+esp_err_t person_follow_preview_start(void) { person_follow_start(true); follow_preview = true; return ESP_OK; }
+void person_follow_stop(void) { follow_stops++; follow_active = follow_running = follow_preview = false; }
+esp_err_t person_follow_calibrate(double distance, const char **error) {
+    assert(distance >= .25 && distance <= 5);
+    if (!follow_active || !follow_preview) { *error = "Preview required"; return ESP_FAIL; }
+    person_follow_stop(); calibration_saved = true; return ESP_OK;
+}
+bool person_follow_enabled(void) { return follow_active; }
+bool person_follow_camera_in_use(void) { return follow_running; }
+bool person_follow_remote_heartbeat(void) { follow_heartbeats++; return follow_active && lease_alive; }
+cJSON *person_follow_status(void) {
+    cJSON *status = cJSON_CreateObject();
+    cJSON_AddBoolToObject(status, "enabled", follow_active);
+    cJSON_AddBoolToObject(status, "running", follow_running);
+    cJSON_AddStringToObject(status, "state", follow_active ? "hold" : "off");
+    cJSON_AddNumberToObject(status, "distance_mm", 450);
+    cJSON_AddNumberToObject(status, "x_percent", 50);
+    cJSON_AddBoolToObject(status, "preview", follow_preview && follow_active);
+    cJSON_AddBoolToObject(status, "calibration_ready", follow_preview && follow_active);
+    cJSON_AddStringToObject(status, "distance_source", "camera_box");
+    return status;
+}
+esp_err_t l298n_motor_remote_pulse(int a, int b, unsigned ms) {
+    motor_calls++; motor_a = a; motor_b = b; motor_ms = ms;
+    return motor_error;
+}
+int httpd_req_recv(httpd_req_t *req, char *buf, size_t len) {
+    size_t n = len > 7 ? 7 : len; // Fragmented HTTP bodies must work.
+    memcpy(buf, req->body + req->received, n); req->received += n; return (int)n;
+}
 esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config) {
+    if (config->server_port == 50000) {
+        motor_starts++; motor_config = *config; *handle = (void *)3; return ESP_OK;
+    }
     starts++;
     if (start_fail) return ESP_FAIL;
     started = *config; route_count = 0; *handle = (void *)1; return ESP_OK;
 }
-esp_err_t httpd_stop(httpd_handle_t handle) { assert(handle == (void *)1); stops++; return ESP_OK; }
+esp_err_t httpd_stop(httpd_handle_t handle) {
+    if (handle == (void *)3) { motor_stops++; return ESP_OK; }
+    assert(handle == (void *)1); stops++; return ESP_OK;
+}
 esp_err_t httpd_register_uri_handler(httpd_handle_t handle, const httpd_uri_t *uri) {
+    if (handle == (void *)3) { motor_route = *uri; return ESP_OK; }
     assert(handle == (void *)1 && route_count < 8); routes_seen[route_count++] = *uri; return ESP_OK;
 }
 static struct {
@@ -122,6 +170,11 @@ static void send_request(const char *uri, httpd_method_t method, const char *aut
     httpd_req_t req = { .auth = auth, .x_box3 = x_box3, .user_ctx = r->user_ctx };
     assert(r->handler(&req) == ESP_OK);
 }
+static void motor_request(const char *auth, const char *header, const char *body) {
+    memset(&resp, 0, sizeof(resp));
+    httpd_req_t req = { .auth = auth, .x_box3 = header, .content_len = strlen(body), .body = body };
+    assert(motor_route.handler(&req) == ESP_OK);
+}
 static void request(const char *uri, const char *auth) { send_request(uri, HTTP_GET, auth, NULL); }
 static void post(const char *uri, const char *auth, const char *x_box3) { send_request(uri, HTTP_POST, auth, x_box3); }
 #define GOOD "Basic Ym94Mzpjb3JyZWN0LWhvcnNl"          /* box3:correct-horse */
@@ -144,6 +197,11 @@ int main(void) {
     assert(started.stack_size == 8192 && started.task_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     assert(started.max_open_sockets == 3 && started.lru_purge_enable && route_count == 6);
     assert(started.max_uri_handlers >= (unsigned)route_count);
+    assert(motor_starts == 1 && motor_config.server_port == 50000);
+    assert(motor_config.ctrl_port != started.ctrl_port && motor_config.stack_size == 8192);
+    assert(motor_config.task_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    assert(motor_config.max_uri_handlers == 1 && motor_config.recv_wait_timeout == 1);
+    assert(!strcmp(motor_route.uri, "/motor/remote") && motor_route.method == HTTP_POST);
     web_console_start();
     assert(starts == 1);   /* already running */
 
@@ -157,6 +215,78 @@ int main(void) {
         }
     }
     assert(captures == 0 && detects == 0 && light_sets == 0);
+
+    motor_request(NULL, "1", "{\"dirs\":[\"up\"]}");
+    assert(!strcmp(resp.status, "401 Unauthorized") && !motor_calls);
+    motor_request(GOOD, NULL, "{\"dirs\":[\"up\"]}");
+    assert(!strcmp(resp.status, "403 Forbidden") && !motor_calls);
+    const char *invalid[] = {"{}", "{\"dirs\":[\"bad\"]}", "{\"dirs\":null}",
+        "{\"dirs\":[],\"speed\":1e100}", "{\"dirs\":[],\"speed\":-1}",
+        "{\"dirs\":[\"up\"],\"drive\":\"auto\"}", "{\"dirs\":[],\"action\":\"reset\"}",
+        "{\"dirs\":[],\"drive\":123}", "{\"dirs\":[],\"action\":123}",
+        "{\"dirs\":[],\"drive\":\"auto\",\"action\":\"stop\"}",
+        "{\"dirs\":[],\"action\":\"calibrate\"}",
+        "{\"dirs\":[],\"action\":\"calibrate\",\"distance_m\":0}"};
+    for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); i++) {
+        motor_request(GOOD, "1", invalid[i]);
+        assert(!strcmp(resp.status, "400 Bad Request") && !motor_calls);
+    }
+    motor_request(GOOD, "1", "{\"dirs\":[\"up\"],\"speed\":100}");
+    assert(!resp.status[0] && motor_a == 1 && motor_b == 1 && motor_ms == 60);
+    motor_request(GOOD, "1", "{\"dirs\":[\"down\"],\"speed\":20}");
+    assert(motor_a == -1 && motor_b == -1 && motor_ms == 12);
+    motor_request(GOOD, "1", "{\"dirs\":[\"left\"]}");
+    assert(motor_a == -1 && motor_b == 1);
+    motor_request(GOOD, "1", "{\"dirs\":[\"right\"]}");
+    assert(motor_a == 1 && motor_b == -1);
+    motor_request(GOOD, "1", "{\"dirs\":[\"up\",\"left\"]}");
+    assert(motor_a == 0 && motor_b == 1);
+    motor_request(GOOD, "1", "{\"dirs\":[]}");
+    assert(!resp.status[0] && !motor_a && !motor_b && strstr((char *)resp.body, "STOP"));
+    motor_error = ESP_FAIL;
+    motor_request(GOOD, "1", "{\"dirs\":[\"up\"]}");
+    assert(!strcmp(resp.status, "503 Service Unavailable"));
+    motor_error = 0;
+
+    int before_auto = motor_calls;
+    motor_request(GOOD, "1", "{\"dirs\":[],\"drive\":\"auto\"}");
+    assert(!resp.status[0] && follow_active && follow_starts == 1 && motor_calls == before_auto);
+    assert(strstr((char *)resp.body, "\"drive\":\"auto\"") && strstr((char *)resp.body, "\"dist\":0.45"));
+    motor_request(GOOD, "1", "{\"dirs\":[]}");
+    assert(follow_active && !follow_heartbeats); // Observers cannot keep it running.
+    motor_request(GOOD, "1", "{\"dirs\":[],\"action\":\"heartbeat\"}");
+    assert(follow_active && follow_heartbeats == 1);
+    request("/photo.jpg", GOOD);
+    assert(!strcmp(resp.status, "503 Service Unavailable") && !captures);
+    request("/detect", GOOD);
+    assert(!strcmp(resp.status, "503 Service Unavailable") && !detects);
+    motor_request(GOOD, "1", "{\"dirs\":[\"up\"]}");
+    assert(!strcmp(resp.status, "503 Service Unavailable") && motor_calls == before_auto);
+    motor_request(GOOD, "1", "{\"dirs\":[],\"drive\":\"remote\"}");
+    assert(!resp.status[0] && !follow_active && follow_stops == 1);
+    motor_request(GOOD, "1", "{\"dirs\":[],\"drive\":\"auto\"}");
+    motor_request(GOOD, "1", "{\"dirs\":[],\"action\":\"stop\"}");
+    assert(!resp.status[0] && !follow_active && follow_stops == 2);
+    motor_request(GOOD, "1", "{\"dirs\":[]}");
+    assert(!follow_active && follow_starts == 2);
+    motor_request(GOOD, "1", "{\"dirs\":[],\"drive\":\"auto\"}");
+    lease_alive = false;
+    motor_request(GOOD, "1", "{\"dirs\":[],\"action\":\"heartbeat\"}");
+    assert(!follow_active && strstr((char *)resp.body, "\"drive\":\"remote\""));
+    lease_alive = true;
+    follow_running = true; // A stopped worker may still be finishing camera I/O.
+    int starts_before_cleanup = follow_starts;
+    motor_request(GOOD, "1", "{\"dirs\":[],\"drive\":\"auto\"}");
+    assert(!resp.status[0] && strstr((char *)resp.body, "stopping") && follow_starts == starts_before_cleanup);
+    motor_request(GOOD, "1", "{\"dirs\":[],\"action\":\"stop\"}");
+
+    int before_preview = motor_calls;
+    motor_request(GOOD, "1", "{\"dirs\":[],\"drive\":\"preview\"}");
+    assert(!resp.status[0] && follow_preview && motor_calls == before_preview);
+    assert(strstr((char *)resp.body, "\"drive\":\"preview\"") && strstr((char *)resp.body, "camera_box"));
+    motor_request(GOOD, "1", "{\"dirs\":[],\"action\":\"calibrate\",\"distance_m\":1.5}");
+    assert(!resp.status[0] && calibration_saved && !follow_active && motor_calls == before_preview);
+    assert(strstr((char *)resp.body, "calibration saved"));
 
     request("/", GOOD);
     assert(!resp.status[0] && !strcmp(resp.type, "text/html; charset=utf-8") && !strcmp(resp.cache, "no-store"));
@@ -224,6 +354,7 @@ int main(void) {
     /* Clearing the password stops the page; a failed start is reported. */
     assert(web_console_console_command("web_password="));
     assert(stops == 1 && !nvs_password[0]);
+    assert(motor_stops == 1 && !s_motor_server);
     start_fail = 1;
     assert(web_console_console_command("web_password=correct-horse"));
     assert(starts == 2 && !s_server);

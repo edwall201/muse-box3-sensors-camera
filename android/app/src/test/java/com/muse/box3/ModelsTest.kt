@@ -7,6 +7,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModelsTest {
+    @Test fun cameraCalibrationStatusAndMeasuredDistanceMatchTheFirmwareProtocol() {
+        val reply = RemoteReply.parse(JSONObject("""{"ok":true,"age_s":0,"telemetry":{"drive":"preview","dist":1.5},"follow":{"calibration_ready":true,"box_label":"person","calibrated":true,"box_width":0.3},"notice":"Saved"}"""))
+        assertTrue(reply.fresh); assertTrue(reply.camera!!.ready); assertTrue(reply.camera.calibrated)
+        assertEquals("person", reply.camera.label); assertEquals("Saved", reply.notice)
+        val command = RemoteCommand("", action = "calibrate", calibrationDistance = 1.5).json()
+        assertEquals(1.5, command.getDouble("distance_m"), 0.0)
+        assertEquals(0, command.getJSONArray("dirs").length())
+    }
+    @Test fun motorPortPersistsAndOlderSettingsUseTheNewDefault() {
+        assertEquals(50000, Config.from(JSONObject("{}")).motorPort)
+        val config = Config(physicalRemote = true, motorPort = 54321)
+        assertEquals(config, Config.from(config.json()))
+        for (value in listOf("0", "65536", "12.5", "null", "\"bad\"")) {
+            assertEquals(50000, Config.from(JSONObject("{\"motorPort\":$value}")).motorPort)
+        }
+    }
+    @Test fun validatesMotorPortBeforeSavingOrTesting() {
+        for (value in listOf("1", "50000", "65535", " 50000 "))
+            assertEquals(value.trim().toInt(), parseMotorPort(value))
+        for (value in listOf("", "0", "-1", "65536", "1.5", "bad", "999999999999"))
+            assertTrue(value, runCatching { parseMotorPort(value) }.isFailure)
+    }
     @Test fun missingAndMalformedSensorValuesDoNotLosePresence() {
         val status = Status.parse(JSONObject("""{"presence":{"present":true,"camera":"ok","events":[
             {"event":"arrived","s":4},{"event":"future","s":8},null,{"event":"left"}]},

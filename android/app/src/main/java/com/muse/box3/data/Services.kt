@@ -43,6 +43,15 @@ class Services(val config: Config, val client: OkHttpClient = defaultClient()) :
         j.flag("on") ?: error("Light response has no on/off state")
     }
     override suspend fun send(command: RemoteCommand): RemoteReply {
+        if (config.physicalRemote) {
+            // A dedicated HTTP task on the BOX-3 keeps camera/I2C waits out
+            // of the motor command path. It uses the same BOX-3 credentials.
+            val url = baseUrl(config.boxHost).newBuilder().port(config.motorPort).addPathSegments("motor/remote").build()
+            val request = box("motor/remote").newBuilder().header("X-BOX3", "1")
+                .url(url)
+                .post(command.json().toString().toRequestBody("application/json".toMediaType())).build()
+            return RemoteReply.parse(JSONObject(String(bytes(request, 2_000))))
+        }
         val url = baseUrl(config.bridgeHost).newBuilder().addPathSegments("remote/cmd").build()
         val request = Request.Builder().url(url).post(command.json().toString().toRequestBody("application/json".toMediaType())).build()
         return RemoteReply.parse(JSONObject(String(bytes(request, 2_000))))
@@ -84,7 +93,8 @@ class Services(val config: Config, val client: OkHttpClient = defaultClient()) :
 
     suspend fun testBox(): String { status(); return "Connected to BOX-3 (HTTP 200)" }
     suspend fun testBridge(): String {
-        val r = send(RemoteCommand(config.remoteKey))
+        val r = send(RemoteCommand(config.remoteKey, action = if (config.physicalRemote) "stop" else null))
+        if (config.physicalRemote) return "Connected to L298N motor control; motors stopped"
         return if (r.fresh) "Connected; simulation page open" else "Bridge connected; simulation page not open or telemetry stale"
     }
     suspend fun testNtfy(): String = "Connected; ${history().size} message(s) in the last 12 hours"

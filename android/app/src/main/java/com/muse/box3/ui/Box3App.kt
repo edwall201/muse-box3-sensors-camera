@@ -84,7 +84,8 @@ import kotlinx.coroutines.launch
                 0 -> HomeScreen(model)
                 1 -> CameraScreen(model, ready && tab == 1) { text -> scope.launch { snackbar.showSnackbar(text) } }
                 2 -> AlertsScreen(model)
-                3 -> RemoteScreen(model.remote, active = ready && tab == 3)
+                3 -> RemoteScreen(model.remote, active = ready && tab == 3,
+                    physical = model.config.physicalRemote && !model.config.demo)
             }
         }
     }
